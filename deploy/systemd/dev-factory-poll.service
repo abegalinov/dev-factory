@@ -1,5 +1,5 @@
 [Unit]
-Description=Dev Factory poll (one discovery/decision pass)
+Description=Dev Factory steps pass (quick transitions; queues agent runs)
 After=network-online.target
 Wants=network-online.target
 
@@ -15,9 +15,9 @@ Group=devfactory
 # ProtectHome can stay on. See docs/operations.md.
 Environment=HOME=/var/lib/dev-factory
 WorkingDirectory=/opt/dev-factory
-ExecStart=/opt/dev-factory/.venv/bin/dev-factory --config-dir /opt/dev-factory/config poll
-# Must exceed claude.timeout_seconds plus git/GitHub time.
-TimeoutStartSec=3h
+ExecStart=/opt/dev-factory/.venv/bin/dev-factory --config-dir /opt/dev-factory/config poll --work steps
+# No agent runs here (dev-factory-agent.service); GitHub calls and transitions only.
+TimeoutStartSec=30min
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict

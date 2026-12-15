@@ -22,8 +22,19 @@ installation and operation are in [operations.md](operations.md).
 
 ## One poll
 
-A systemd timer runs `dev-factory poll` 3 minutes after the previous run ends. Each run is
-a fresh process:
+Two systemd timers run the same loop in two kinds of pass, each a fresh process:
+
+- **Steps** (`poll --work steps`, 2 minutes after the previous one ends) observes and decides
+  every issue. It applies the quick actions (labels, comments, checks, merges noticed) and
+  writes the agent runs it found, in priority order, to a queue file. It runs no agent.
+- **Agents** (`poll --work agents`, 1 minute after the previous one ends) takes the first
+  queued issue that is not busy and observes it again. If an agent run is still due, it runs
+  that one run and its follow-up transition, then exits.
+
+So an agent working for ten minutes on one issue no longer holds up every other issue's next
+step, and only one agent runs at a time. Whoever works on an issue holds that issue's lock
+(`$XDG_STATE_HOME/dev-factory/issues/`); the other pass skips the issue until the next turn.
+`poll` without `--work` does both in one process, as before (manual runs).
 
 ```
 lock ─► for each enabled project:
@@ -146,9 +157,9 @@ replace all labels in one request.**
 | Agent tampers with git (hooks, config) | The agent edits a copy without `.git`. Orchestrator git runs with hooks disabled and never force-pushes |
 | Repository-shipped Claude settings and hooks | `--setting-sources user`, `--strict-mcp-config`, `--permission-mode dontAsk` with an explicit tool allowlist |
 | Agent edits CI to exfiltrate secrets | Protected paths (`.github/**` by default) block the issue |
-| Runaway loops or cost | Bounded attempts, check timeout, `max_turns`, `max_budget_usd`, one agent run per poll |
+| Runaway loops or cost | Bounded attempts, check timeout, `max_turns`, `max_budget_usd`, one agent run at a time |
 | Production credentials in PR CI | Owner's responsibility: production secrets live in a protected environment with required reviewers. The factory never deploys |
-| Overlapping runs | One `flock` per account (`$XDG_STATE_HOME/dev-factory/factory.lock`, default `~/.local/state/…`), whatever config or `runtime_root` a run uses, plus systemd `OnUnitInactiveSec` |
+| Overlapping runs | One `flock` per account and kind of pass (`$XDG_STATE_HOME/dev-factory/steps.lock`, `agents.lock`; default `~/.local/state/…`), whatever config or `runtime_root` a run uses, plus systemd `OnUnitInactiveSec`; a lock per issue between the two kinds |
 | Humans act during a long agent run | The issue and PR are read again after the run; if the issue was closed or relabelled, or the PR closed or pushed to, the work is discarded and the next poll decides again |
 
 **Known limitations:** containers need network egress (Anthropic API, package registries),

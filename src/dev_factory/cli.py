@@ -3,6 +3,7 @@ import json
 import shutil
 import subprocess
 import sys
+from contextlib import ExitStack
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -32,6 +33,7 @@ from dev_factory.runtime import (
     host_lock_path,
     host_resources,
     process_lock,
+    state_dir,
 )
 from dev_factory.workspace import Workspace, WorkspaceError
 
@@ -256,13 +258,18 @@ def cmd_labels_bootstrap(config_dir: Path, project_id: str | None, apply: bool) 
     return 0
 
 
-def cmd_poll(config_dir: Path) -> int:
+def cmd_poll(config_dir: Path, work: str = "all") -> int:
     factory, projects = _load(config_dir)
     configure_logging(factory.runtime.log_level)
     if not any(p.enabled for p in projects):
         print("No enabled projects; nothing to poll.")
         return 0
-    with process_lock(host_lock_path()):
+    # A full pass excludes both timers' passes; steps and agents passes exclude only their own
+    # kind and share the work per issue (Factory.poll).
+    kinds = ("steps", "agents") if work == "all" else (work,)
+    with ExitStack() as stack:
+        for kind in kinds:
+            stack.enter_context(process_lock(host_lock_path(kind)))
         gh = _gh(factory)
         gh.ensure_available()
         user = gh.current_user()
@@ -279,8 +286,9 @@ def cmd_poll(config_dir: Path) -> int:
             clock=lambda: datetime.now(UTC),
             runner=runner,
             load_project=RepoConfigLoader(gh, factory),
+            state=state_dir(),
         )
-        report = poller.poll()
+        report = poller.poll(work)
     print(json.dumps(asdict(report), indent=2, default=str))
     return 1 if report.errors else 0
 
@@ -344,6 +352,9 @@ def main(argv: list[str] | None = None) -> int:
     bootstrap.add_argument("--apply", action="store_true", help="Actually create labels")
     poll = subparsers.add_parser("poll", help="Run one discovery/decision pass")
     poll.add_argument("--once", action="store_true", help="Accepted for compatibility")
+    poll.add_argument("--work", choices=("all", "steps", "agents"), default="all",
+                      help="all: everything in one pass (default); steps: quick transitions, "
+                           "queue agent runs; agents: run the first queued agent run")
     deploy = subparsers.add_parser(
         "deployer", help="Production host agent: apply approved release manifests")
     deploy.add_argument("--config", dest="deployer_config", default=str(DEFAULT_DEPLOYER_CONFIG),
@@ -380,7 +391,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "labels":
             return cmd_labels_bootstrap(config_dir, args.project, args.apply)
         if args.command == "poll":
-            return cmd_poll(config_dir)
+            return cmd_poll(config_dir, args.work)
     except AlreadyRunning as exc:
         print(f"SKIP: {exc}", file=sys.stderr)
         return 0

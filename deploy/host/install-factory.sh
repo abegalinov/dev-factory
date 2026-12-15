@@ -113,15 +113,18 @@ for file in $PROJECTS; do
 done
 
 echo "== systemd"
+# Two passes: dev-factory-poll (steps: transitions, queues agent runs) and dev-factory-agent
+# (one agent run at a time). An update waits for a running agent pass to finish.
 install -m 644 "$APP/deploy/systemd/dev-factory.slice" \
   "$APP/deploy/systemd/dev-factory-poll.service" "$APP/deploy/systemd/dev-factory-poll.timer" \
+  "$APP/deploy/systemd/dev-factory-agent.service" "$APP/deploy/systemd/dev-factory-agent.timer" \
   /etc/systemd/system/
 systemctl daemon-reload
 if [ "$START" -eq 1 ]; then
-  systemctl enable --now dev-factory-poll.timer
-  echo "first poll:"
+  systemctl enable --now dev-factory-poll.timer dev-factory-agent.timer
+  echo "first steps pass:"
   systemctl start dev-factory-poll.service || true
   journalctl -u dev-factory-poll -n 20 --no-pager
 fi
 grep -n "observe_only:" "$APP/config/factory.yaml"
-systemctl list-timers dev-factory-poll.timer --no-pager
+systemctl list-timers dev-factory-poll.timer dev-factory-agent.timer --no-pager

@@ -514,10 +514,10 @@ def test_workspace_finds_files_containing_a_secret(tmp_path):
 def test_lock_is_per_account_not_per_runtime_root(monkeypatch, tmp_path):
     from dev_factory.runtime import host_lock_path
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
-    assert host_lock_path() == tmp_path / "dev-factory" / "factory.lock"
+    assert host_lock_path("steps") == tmp_path / "dev-factory" / "steps.lock"
     monkeypatch.delenv("XDG_STATE_HOME")
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    assert host_lock_path() == tmp_path / "home" / ".local/state/dev-factory/factory.lock"
+    assert host_lock_path("agents") == tmp_path / "home" / ".local/state/dev-factory/agents.lock"
 
 
 class _ReleaseGitHub:
@@ -622,3 +622,18 @@ def test_pull_request_conflicting_only_when_github_says_so():
     assert not PullRequest.from_api({**base, "mergeable": None}).conflicting  # computing
     assert not PullRequest.from_api({**base, "mergeable": True}).conflicting
     assert not PullRequest.from_api(base).conflicting  # list endpoint: no field
+
+
+def test_issue_locks_exclude_other_holders_until_released(tmp_path):
+    from dev_factory.runtime import IssueLocks, read_queue, write_queue
+    steps, agents = IssueLocks(tmp_path), IssueLocks(tmp_path)
+    assert steps.acquire("app", 1) and steps.acquire("app", 1)  # re-entrant for the holder
+    assert not agents.acquire("app", 1) and agents.acquire("app", 2)
+    steps.release_all()
+    assert agents.acquire("app", 1)
+    queue = tmp_path / "q.json"
+    assert read_queue(queue) == []
+    write_queue(queue, [{"project": "app", "issue": 1}])
+    assert read_queue(queue) == [{"project": "app", "issue": 1}]
+    queue.write_text("not json")
+    assert read_queue(queue) == []
