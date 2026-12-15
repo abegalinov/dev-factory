@@ -4,6 +4,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 
 from dev_factory.claude_cli import ClaudeCLI
 from dev_factory.config import ConfigError, FactoryConfig, ProjectConfig, ProjectEntry
@@ -15,7 +16,14 @@ from dev_factory.labels import priority_rank
 from dev_factory.models import Comment, Issue
 from dev_factory.observer import Observer
 from dev_factory.repo_config import ProjectLoader
-from dev_factory.runtime import HostResources, busy_reason, host_resources
+from dev_factory.runtime import (
+    HostResources,
+    IssueLocks,
+    busy_reason,
+    host_resources,
+    read_queue,
+    write_queue,
+)
 from dev_factory.workspace import Workspace, WorkspaceError
 
 log = logging.getLogger(__name__)
@@ -98,6 +106,7 @@ class Factory:
         resources: Callable[[], HostResources] = host_resources,
         *,
         load_project: ProjectLoader,
+        state: Path | None = None,
     ):
         self.config = config
         self.projects = [p for p in projects if p.enabled]
@@ -109,12 +118,30 @@ class Factory:
         self.clock = clock
         self.runner = runner
         self.resources = resources
+        # Per-issue locks and the agent queue (None: one process does everything, e.g. tests).
+        self.locks = IssueLocks(state / "issues") if state else None
+        self.queue_path = state / "agent-queue.json" if state else None
 
     @property
     def observe_only(self) -> bool:
         return self.config.runtime.observe_only
 
-    def poll(self) -> PollReport:
+    def poll(self, work: str = "all") -> PollReport:
+        """work: "all" does everything in this process; "steps" applies the quick transitions
+        and queues the agent runs; "agents" runs the first queued agent run that is still due.
+
+        Steps and agents passes run side by side (two timers): an agent run of several
+        minutes then no longer holds up every other issue's next step. Whoever works on an
+        issue holds its lock, and the other pass leaves that issue alone."""
+        try:
+            if work == "agents":
+                return self._agent_pass()
+            return self._poll(work)
+        finally:
+            if self.locks:
+                self.locks.release_all()
+
+    def _poll(self, work: str) -> PollReport:
         report = PollReport(observe_only=self.observe_only)
         candidates: list[_Candidate] = []
         for entry in self.projects:
@@ -141,6 +168,14 @@ class Factory:
         for candidate in cheap:
             self._apply(candidate, report)
         heavy = interleave(heavy)
+        if work == "steps":
+            if self.queue_path:
+                write_queue(self.queue_path, [
+                    {"project": c.project.project_id, "issue": c.snapshot.issue.number}
+                    for c in heavy])
+            for c in heavy:
+                c.report.outcome = "queued for the agent pass"
+            return report
         budget = self.config.runtime.max_agent_runs_per_poll
         for candidate in heavy:
             if budget <= 0:
@@ -161,6 +196,60 @@ class Factory:
                 self._follow_up(candidate, report)
         return report
 
+    def _agent_pass(self) -> PollReport:
+        """The first queued issue whose agent run is still due, observed afresh under its lock."""
+        report = PollReport(observe_only=self.observe_only)
+        if self.observe_only or not self.queue_path or not self.locks:
+            return report
+        entries = {e.project_id: e for e in self.projects}
+        loaded: dict[str, ProjectConfig] = {}
+        for item in read_queue(self.queue_path):
+            entry = entries.get(str(item.get("project")))
+            number = item.get("issue")
+            if entry is None or not isinstance(number, int):
+                continue
+            if not self.locks.acquire(entry.project_id, number):
+                continue  # a steps pass is on it right now; next turn
+            try:
+                if entry.project_id not in loaded:
+                    loaded[entry.project_id] = self.load_project(entry)
+                project = loaded[entry.project_id]
+                observer, executor = self._tools(project)
+                issue = self.gh.get_issue(project.repository, number)
+                if issue.state != "open":
+                    continue
+                c = self._evaluate(project, observer, executor, issue, report)
+            except (ConfigError, GitHubCLIError) as exc:
+                report.errors.append(f"{entry.project_id}#{number}: {exc}")
+                self.locks.release(entry.project_id, number)
+                continue
+            if c.decision.action not in HEAVY_ACTIONS:
+                c.report.outcome = "no longer due"
+                self.locks.release(entry.project_id, number)
+                continue
+            if c.decision.action in AGENT_ACTIONS and not self._isolated(c):
+                c.report.outcome = ("refused: agent.image is not set; configure the "
+                                    "agent container or set claude.allow_unisolated")
+                self.locks.release(entry.project_id, number)
+                continue
+            busy = busy_reason(self.resources(), self.config.runtime.min_available_memory_mb,
+                               self.config.runtime.max_load_per_cpu)
+            if busy:
+                log.warning("host busy, deferring heavy action", extra={"reason": busy})
+                c.report.outcome = f"deferred: host busy ({busy})"
+                return report
+            if self._apply(c, report):
+                self._follow_up(c, report)
+            return report  # one run per pass: the next pass starts within a minute
+        return report
+
+    def _tools(self, project: ProjectConfig) -> tuple[Observer, Executor]:
+        observer = Observer(self.gh, project, self.make_release(project), self.clock)
+        executor = Executor(self.gh, project, observer, self.agent,
+                            self.make_workspace(project), self.clock, self.runner,
+                            policy=project.policy or self.config.policy)
+        return observer, executor
+
     def _isolated(self, c: "_Candidate") -> bool:
         agent = c.project.agent
         return bool(agent and agent.image) or self.config.claude.allow_unisolated
@@ -171,12 +260,12 @@ class Factory:
             report.errors.append(f"{project.project_id}: missing labels {missing}; run "
                                  "`dev-factory labels bootstrap`")
             return []
-        observer = Observer(self.gh, project, self.make_release(project), self.clock)
-        executor = Executor(self.gh, project, observer, self.agent,
-                            self.make_workspace(project), self.clock, self.runner,
-                            policy=project.policy or self.config.policy)
+        observer, executor = self._tools(project)
         result = []
         for issue in discover(self.gh, project):
+            if self.locks and not self.locks.acquire(project.project_id, issue.number):
+                log.info("issue busy in another pass", extra={"issue": issue.number})
+                continue
             try:
                 result.append(self._evaluate(project, observer, executor, issue, report))
             except GitHubCLIError as exc:

@@ -1,11 +1,11 @@
 [Unit]
-Description=Run Dev Factory polls periodically
+Description=Run the Dev Factory steps pass periodically
 
 [Timer]
 OnBootSec=2min
-# Measured from the end of the previous run, so polls never overlap (the flock also guards
-# against manual runs).
-OnUnitInactiveSec=3min
+# Measured from the end of the previous run, so passes never overlap (the flock also guards
+# against manual runs). Short: agent runs happen in dev-factory-agent.service.
+OnUnitInactiveSec=2min
 Persistent=true
 
 [Install]

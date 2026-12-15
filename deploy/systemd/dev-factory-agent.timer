@@ -1,0 +1,12 @@
+[Unit]
+Description=Run the Dev Factory agent pass periodically
+
+[Timer]
+OnBootSec=2min
+# One agent run at a time: the next pass starts a minute after the previous one ends. With
+# nothing queued a pass reads the queue file and exits.
+OnUnitInactiveSec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

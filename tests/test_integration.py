@@ -46,7 +46,9 @@ class Env:
     def __init__(self, *, observe_only: bool = False, isolated: bool = True,
                  max_impl: int = 3, labels: bool = True, container_verify: bool = False,
                  review: bool = False, triage: bool = False, demo: bool = False,
-                 review_rounds: int = 1, fast_track: bool = False):
+                 review_rounds: int = 1, fast_track: bool = False,
+                 state: Path | None = None):
+        self.state = state
         self.clock = Clock()
         self.gh = FakeGitHub(self.clock, labels=labels)
         self.ws = FakeWorkspace(self.gh)
@@ -83,7 +85,7 @@ class Env:
     def load_project(self, entry: ProjectEntry) -> ProjectConfig:
         return self.project
 
-    def poll(self):
+    def poll(self, work: str = "all"):
         self.agent = FakeAgent(self.script, self.ws)
         entry = ProjectEntry(self.project.project_id, self.project.repository,
                              self.project.enabled, agent_image=self.project.agent.image)
@@ -95,9 +97,10 @@ class Env:
             runner=self.runner,
             resources=lambda: self.host,
             load_project=self.load_project,
+            state=self.state,
         )
         self.clock.advance(minutes=3)
-        return factory.poll()
+        return factory.poll(work)
 
     def start(self, actor: str = MAINTAINER) -> int:
         n = self.gh.open_issue()
@@ -1220,3 +1223,57 @@ def test_unresolved_conflicts_are_not_pushed_and_block_after_two_runs(env: Env):
     env.poll()
     assert env.stage(n) == [L[Stage.BLOCKED]]
     assert "could not resolve the merge conflicts" in env.gh.comments[n][-1].body
+
+
+# -- steps and agents passes ---------------------------------------------------------------
+
+def test_steps_pass_queues_agent_runs_and_the_agent_pass_runs_them(tmp_path):
+    env = Env(state=tmp_path)
+    n = env.start()
+    report = env.poll("steps")
+    assert env.script.prompts == []  # no agent in a steps pass
+    assert [i.outcome for i in report.issues] == ["queued for the agent pass"]
+    env.script.push("done", [SPEC])
+    env.poll("agents")
+    assert len(env.script.prompts) == 1
+    assert env.stage(n) == [L[Stage.SPEC_REVIEW]]  # the follow-up applied the transition
+
+
+def test_a_busy_issue_is_left_alone_by_the_other_pass(tmp_path):
+    from dev_factory.runtime import IssueLocks
+    env = Env(state=tmp_path)
+    n = env.start()
+    other = IssueLocks(tmp_path / "issues")  # an agent pass working on the issue
+    assert other.acquire("app", n)
+    before = env.mutations()
+    report = env.poll("steps")
+    assert report.issues == [] and env.mutations() == before
+    env.script.push("done", [SPEC])
+    env.poll("agents")  # the steps pass queued nothing for a busy issue
+    assert env.script.prompts == []
+    other.release_all()
+    env.poll("steps")
+    env.poll("agents")
+    assert len(env.script.prompts) == 1
+
+
+def test_agent_pass_skips_queued_work_that_is_no_longer_due(tmp_path):
+    env = Env(state=tmp_path)
+    n = env.start()
+    env.poll("steps")
+    env.gh.issues[n].state = "closed"  # closed after it was queued
+    env.poll("agents")
+    assert env.script.prompts == []
+
+
+def test_agent_pass_runs_one_agent(tmp_path):
+    env = Env(state=tmp_path)
+    env.start(), env.start()
+    env.poll("steps")
+    env.script.push("done", [SPEC])
+    env.script.push("done", ["specs/features/issue-2.md"])
+    env.poll("agents")
+    assert len(env.script.prompts) == 1
+    env.poll("steps")
+    env.poll("agents")
+    assert len(env.script.prompts) == 2

@@ -97,11 +97,15 @@ for label in sorted(by_label):
 EOF
 )
 
-echo "== timer"
-systemctl list-timers dev-factory-poll.timer --no-pager | head -n 2
-state=$(systemctl show dev-factory-poll.service -p ActiveState --value)
-result=$(systemctl show dev-factory-poll.service -p Result --value)
-echo "  poll service: $state (last result: $result)"
+echo "== timers"
+systemctl list-timers dev-factory-poll.timer dev-factory-agent.timer --no-pager | head -n 3
+for unit in poll agent; do
+  state=$(systemctl show "dev-factory-$unit.service" -p ActiveState --value)
+  result=$(systemctl show "dev-factory-$unit.service" -p Result --value)
+  echo "  $unit service: $state (last result: $result)"
+done
+queue="$DF_HOME/.local/state/dev-factory/agent-queue.json"
+[ -s "$queue" ] && echo "  agent queue: $(cat "$queue")"
 grep -h "observe_only:" "$APP/config/factory.yaml" | sed 's/^ */  /'
 
 echo "== credentials"

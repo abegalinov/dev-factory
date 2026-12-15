@@ -1,0 +1,29 @@
+[Unit]
+Description=Dev Factory agent pass (runs the first queued agent run)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Shares the resource caps of all factory containers (deploy/systemd/dev-factory.slice).
+Slice=dev-factory.slice
+Nice=10
+IOSchedulingClass=idle
+User=devfactory
+Group=devfactory
+# The devfactory account's home holds gh and git credentials; keep it outside /home so
+# ProtectHome can stay on. See docs/operations.md.
+Environment=HOME=/var/lib/dev-factory
+WorkingDirectory=/opt/dev-factory
+ExecStart=/opt/dev-factory/.venv/bin/dev-factory --config-dir /opt/dev-factory/config poll --work agents
+# Must exceed claude.timeout_seconds plus git/GitHub time.
+TimeoutStartSec=3h
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/dev-factory/.runtime /var/lib/dev-factory
+# The agent credential is read from claude.env_file (default ~/.config/dev-factory/agent.env,
+# i.e. /var/lib/dev-factory/.config/dev-factory/agent.env, mode 600) and forwarded to the
+# containers by name. Not /etc/dev-factory: that directory belongs to the deployer.
+UMask=0007

@@ -96,7 +96,7 @@ The safeguards then stack up:
 | Per container | `docker.cpus` (1), `docker.cpu_shares` (256 vs default 1024), `pids_limit` | Never takes all CPUs; yields to production under contention |
 | Per container | HOME on disk (`.runtime/scratch`), `/tmp` tmpfs `tmp_size` (128m) | Package caches don't consume RAM |
 | All factory work | `dev-factory.slice`: `CPUQuota=100%`, `CPUWeight=20`, `MemoryMax=1200M`, no swap | The poll service and all its containers together stay inside one budget |
-| Before each heavy action | `runtime.min_available_memory_mb` (500), `runtime.max_load_per_cpu` (1.5) | Agent and verification runs wait for the next poll while the host is busy; label transitions still happen |
+| Before each heavy action | `runtime.min_available_memory_mb` (500), `runtime.max_load_per_cpu` (1.5) | Agent and verification runs wait for the next agent pass while the host is busy; label transitions still happen |
 | Host | 2G swap, `vm.swappiness=10` | Memory spikes from any service degrade gracefully instead of triggering OOM kills |
 
 A verification killed by the memory limit (exit 137) does not count as a test failure. Its
@@ -170,13 +170,21 @@ sudo sh /opt/dev-factory/deploy/host/factory-status.sh   # one-screen status
 `--gh-user` copies that account's token from your own `gh` login (`gh auth token --user`),
 not your whole `gh` config. Without `--mutate` the timer runs observe-only. Host config edits
 in `/opt/dev-factory/config` survive updates (`git pull --autostash`). To stop:
-`sudo systemctl disable --now dev-factory-poll.timer`.
+`sudo systemctl disable --now dev-factory-poll.timer dev-factory-agent.timer`.
 
-Polls start 3 minutes after the previous one ends, so they never overlap. A manual run while
-the timer's run is active exits with `SKIP` because of the lock. The lock is per account
-(`$XDG_STATE_HOME/dev-factory/factory.lock`, default `~/.local/state/dev-factory/`), so run
-manual polls as the same user with the same `HOME`, e.g.
-`sudo -u devfactory HOME=/var/lib/dev-factory …`.
+Two timers:
+- **`dev-factory-poll`** (steps pass) runs 2 minutes after the previous one ends. It moves
+  issues along and queues agent runs.
+- **`dev-factory-agent`** (agent pass) runs 1 minute after the previous one ends. It runs one
+  queued agent run at a time.
+
+A pass never overlaps its own kind. The two kinds share the work per issue through
+per-issue locks (see [architecture](architecture.md#one-poll)). A manual
+`dev-factory poll` (both kinds) while a timer's pass is active exits with `SKIP` because of
+the locks. The locks are per account (`$XDG_STATE_HOME/dev-factory/`, default
+`~/.local/state/dev-factory/`), so run manual polls as the same user with the same `HOME`,
+e.g. `sudo -u devfactory HOME=/var/lib/dev-factory …`.
+Agent logs: `journalctl -u dev-factory-agent -f`.
 
 ## 8. Day-to-day
 
