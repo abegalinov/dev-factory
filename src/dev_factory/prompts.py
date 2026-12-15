@@ -145,9 +145,13 @@ def implement_prompt(
     template: Path, issue: Issue, comments: tuple[Comment, ...], spec: str,
     failure: str | None, feedback: str | None, instructions: str = "",
     triage: tuple[Comment, ...] = (), write_spec: bool = False,
+    conflicts: tuple[str, ...] = (), base: str = "",
 ) -> str:
     """write_spec: a small task (agent.fast_track) has no approved spec yet; the agent
-    writes a short one into the same PR, and the maintainer approves both together."""
+    writes a short one into the same PR, and the maintainer approves both together.
+
+    conflicts: the default branch `base` was merged into the PR's branch and left these
+    files with conflict markers; the agent resolves them."""
     if write_spec:
         task = (f"\n## Task\nThis is a small task without a separate spec PR. Write a short "
                 f"spec for issue #{issue.number} to `{spec}` (create or revise it): Summary, "
@@ -168,6 +172,16 @@ def implement_prompt(
         _untrusted("issue", f"Title: {issue.title}\n\n{issue.body}"),
         *_discussion(comments, triage),
     ]
+    if conflicts:
+        files = "\n".join(f"- `{c}`" for c in conflicts)
+        parts += [f"\n## Merge conflicts\nThe PR's implementation is already on the branch. "
+                  f"`{base}` moved since, and has been merged into the branch; these files "
+                  "have conflict markers (between `<<<<<<<` and `=======` is this PR's side, "
+                  f"between `=======` and `>>>>>>>` is `{base}`'s):\n{files}\n"
+                  f"Resolve every conflict. `{base}`'s changes are merged and approved: keep "
+                  "them, and re-apply this PR's change on top of them. Remove every marker. "
+                  "Change nothing else unless the sections below ask for it; then run the "
+                  "tests that cover the resolved files."]
     if failure:
         parts += ["\n## Previous attempt failed verification", _untrusted("failure", failure)]
     if feedback:

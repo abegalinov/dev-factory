@@ -77,6 +77,7 @@ class _Pull:
     merged: bool = False
     merged_by: str | None = None
     merge_commit_sha: str | None = None
+    conflicting: bool = False
 
 
 class FakeGitHub:
@@ -274,7 +275,8 @@ class FakeGitHub:
 
     def _pull(self, p: _Pull) -> PullRequest:
         return PullRequest(p.number, p.state, p.merged, p.merged_by, p.merge_commit_sha,
-                           p.head_ref, p.head_sha, p.base_ref, f"https://x/pull/{p.number}")
+                           p.head_ref, p.head_sha, p.base_ref, f"https://x/pull/{p.number}",
+                           p.conflicting)
 
     def find_pull_by_branch(self, repo: str, branch: str) -> PullRequest | None:
         p = self.pull_for(branch)
@@ -473,11 +475,21 @@ class FakeWorkspace:
         # Paths whose content contains the agent's secret.
         self.leaky: set[str] = set()
         self._last_paths: list[str] = []
+        # merge_base: files the merge leaves conflicting; those the agent leaves unresolved.
+        self.conflicts: tuple[str, ...] = ()
+        self.unresolved_paths: list[str] = []
+        self.merges: list[str] = []
 
-    def prepare(self, branch: str, base_branch: str) -> Task:
+    def prepare(self, branch: str, base_branch: str, *, merge_base: bool = False) -> Task:
         self.prepared.append(branch)
         start = self.gh.branches.get(branch) or self.gh.branches[base_branch]
-        return Task(branch, Path(f"/work/{branch}"), Path(f"/agent/{branch}"), start)
+        if merge_base:
+            self.merges.append(branch)
+        return Task(branch, Path(f"/work/{branch}"), Path(f"/agent/{branch}"), start,
+                    merging=merge_base, conflicts=self.conflicts if merge_base else ())
+
+    def unresolved(self, task: Task) -> list[str]:
+        return [p for p in self.unresolved_paths if p in task.conflicts]
 
     def collect(self, task: Task) -> list[str]:
         self._last_paths = sorted(self.pending.pop(task.agent_dir, []))
@@ -496,6 +508,8 @@ class FakeWorkspace:
         for p in self.gh.pulls.values():
             if p.head_ref == task.branch and p.state == "open":
                 p.head_sha = sha
+                if task.merging:
+                    p.conflicting = False
         if self.crash_after_push:
             self.crash_after_push = False
             raise Crash("after push")

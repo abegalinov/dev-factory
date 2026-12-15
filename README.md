@@ -9,7 +9,7 @@ Python state machine decides what happens next.**
 
 [![CI](https://github.com/abegalinov/dev-factory/actions/workflows/ci.yml/badge.svg)](https://github.com/abegalinov/dev-factory/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-230%20passing-2ea44f)
+![Tests](https://img.shields.io/badge/tests-236%20passing-2ea44f)
 ![State](https://img.shields.io/badge/database-none%20%E2%80%94%20GitHub%20is%20the%20state-24292f?logo=github)
 ![Agent](https://img.shields.io/badge/agent-Claude%20Code-D97757)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
@@ -132,9 +132,9 @@ stateDiagram-v2
     spec_review --> implement: 🙋 spec PR merged
     spec --> implement: small task, spec in the code PR
     implement --> verify: code PR opened
-    verify --> implement: checks failed
+    verify --> implement: checks failed or merge conflict
     verify --> review: ✅ checks green
-    review --> implement: changes requested
+    review --> implement: changes requested or merge conflict
     review --> verify: new commits
     review --> release: 🙋 code PR merged
     release --> [*]: 🚀 deployed, issue closed

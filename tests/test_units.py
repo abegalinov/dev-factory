@@ -251,6 +251,44 @@ def test_workspace_round_trip(tmp_path, remote):
     assert again.base_sha == sha
 
 
+def test_workspace_merges_the_base_and_reports_only_the_agents_changes(tmp_path, remote):
+    ws = Workspace(tmp_path / "mg", "acme/app", author_name="bot", author_email="b@b",
+                   remote_url=str(remote))
+    task = ws.prepare("factory/impl/1", "main")
+    (task.agent_dir / "README.md").write_text("hello from the PR\n")
+    ws.collect(task)
+    pr_sha = ws.commit_and_push(task, "pr change")
+    ws.cleanup(task)
+    main = tmp_path / "main"  # main moves: the same line, plus a protected file
+    _git("clone", str(remote), str(main), cwd=tmp_path)
+    (main / "README.md").write_text("hello from main\n")
+    (main / ".github").mkdir()
+    (main / ".github" / "ci.yml").write_text("on: push\n")
+    _git("add", ".", cwd=main)
+    _git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "main", cwd=main)
+    _git("push", "origin", "HEAD:main", cwd=main)
+
+    task = ws.prepare("factory/impl/1", "main", merge_base=True)
+    assert task.merging and task.conflicts == ("README.md",)
+    assert "<<<<<<< " in (task.agent_dir / "README.md").read_text()
+    assert (task.agent_dir / ".github" / "ci.yml").exists()
+    ws.collect(task)
+    assert ws.unresolved(task) == ["README.md"]
+
+    (task.agent_dir / "README.md").write_text("hello from main and the PR\n")
+    assert ws.collect(task) == ["README.md"]  # main's own changes are not the agent's
+    assert ws.unresolved(task) == []
+    sha = ws.commit_and_push(task, "merge main")
+    ws.cleanup(task)
+    parents = subprocess.run(["git", "rev-list", "--parents", "-n", "1", sha], cwd=remote,
+                             capture_output=True, text=True, check=True).stdout.split()
+    assert parents[1] == pr_sha and len(parents) == 3
+
+    again = ws.prepare("factory/impl/1", "main", merge_base=True)
+    assert not again.merging and again.conflicts == ()  # already up to date
+    ws.cleanup(again)
+
+
 def test_protected_path_violations():
     assert violations([".github/workflows/ci.yml", "src/a.py"], (".github/**",)) == [
         ".github/workflows/ci.yml"]
@@ -574,3 +612,13 @@ def test_demo_files_publishes_only_plain_videos(tmp_path):
     (tmp_path / "big.gif").write_bytes(b"GIF89a" + b"\x00" * 15_000_000)
     (tmp_path / "link.gif").symlink_to(tmp_path / "a_demo.gif")
     assert [f.name for f in demo_files(tmp_path)] == ["a_demo.gif", "a_demo.mp4"]
+
+
+def test_pull_request_conflicting_only_when_github_says_so():
+    from dev_factory.models import PullRequest
+    base = {"number": 1, "state": "open", "head": {"ref": "b", "sha": "s"},
+            "base": {"ref": "main"}}
+    assert PullRequest.from_api({**base, "mergeable": False}).conflicting
+    assert not PullRequest.from_api({**base, "mergeable": None}).conflicting  # computing
+    assert not PullRequest.from_api({**base, "mergeable": True}).conflicting
+    assert not PullRequest.from_api(base).conflicting  # list endpoint: no field

@@ -91,6 +91,8 @@ class PullRequest:
     head_sha: str
     base_ref: str
     url: str
+    # GitHub cannot merge the head into the base: it runs no pull_request CI until resolved.
+    conflicting: bool = False
 
     @property
     def is_open(self) -> bool:
@@ -113,6 +115,8 @@ class PullRequest:
             head_sha=data["head"]["sha"],
             base_ref=data["base"]["ref"],
             url=data.get("html_url", ""),
+            # Only the single-PR endpoint has it; null while GitHub is still computing it.
+            conflicting=data.get("mergeable") is False,
         )
 
 

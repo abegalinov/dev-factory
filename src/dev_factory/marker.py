@@ -33,6 +33,8 @@ class StateMarker:
     triaged: bool = False
     # The triage sized the task small (agent.fast_track): the spec comes in the code PR.
     fast_track: bool = False
+    # Runs that merged the default branch into a conflicting code PR, for its current head.
+    conflict_runs: int = 0
     # Default-branch commit of the repository's .dev-factory/ config last used for this issue.
     config_sha: str | None = None
     updated_at: str | None = None

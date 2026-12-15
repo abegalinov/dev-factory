@@ -114,6 +114,7 @@ The factory keeps one comment per issue, authored by the factory identity and ed
 | `verified_sha`     | Code PR head that passed verification                                   |
 | `merge_sha`        | Merge commit of the code PR (the release candidate source)              |
 | `candidate_posted` | Release candidate announcement done                                     |
+| `conflict_runs`    | Runs that merged the default branch into the conflicting code PR head   |
 | `updated_at`       | Last write time, used to tell human relabels from interrupted transitions |
 
 Rules:
@@ -245,9 +246,21 @@ branch, but after it was implemented, which is cheap for a small task.
 - **Protected paths** (baseline `.github/**` and `.dev-factory/**`, plus the spec directory and
   the repository's `agent.protected_paths`): any change to them → `blocked`. CI definitions can
   expose secrets and the factory config must change only through human PRs.
+- **Merge conflicts:** when GitHub reports the code PR as conflicting with the default branch,
+  the run first merges the default branch into the worktree (no commit yet).
+  - A clean merge is committed and pushed without the agent.
+  - Otherwise the agent gets the conflicting files, with their markers, and resolves them
+    keeping the default branch's changes. Files that still hold markers afterwards are not
+    pushed.
+  - The merge is a normal commit with two parents; nothing is force-pushed.
+  - Protected paths and credential checks cover only the agent's own changes, not what the
+    merge brought in from the default branch.
+  - Resolution runs are not failed attempts: they count in `conflict_runs`, and two runs
+    on the same head without a push → `blocked`.
 - **→ `verify`:** code PR open with no rework due (or already merged).
 - **→ `needs-input`:** Claude returned questions.
-- **→ `blocked`:** attempts exhausted; code PR closed without merging; protected path changed.
+- **→ `blocked`:** attempts exhausted; conflicts not resolved in two runs; code PR closed
+  without merging; protected path changed.
 
 ### `factory:verify`
 - Reads check runs and commit statuses for the code PR head. **PR code never runs in the
@@ -270,6 +283,8 @@ branch, but after it was implemented, which is cheap for a small task.
   `<!-- dev-factory:demo <sha> -->`, on the PR and on the issue: each GIF plays inline, each mp4
   is a link. Best effort: a missing or broken artifact never holds up the transition. The
   recording itself is the repository's CI; PR code never runs in the orchestrator.
+- **→ `implement`:** the code PR conflicts with the default branch. GitHub runs no
+  `pull_request` CI on a conflicting PR, so the checks would never come.
 - **→ `implement`:** a check failed and attempts remain. The failure is fed to the next attempt.
   For a failed GitHub Actions job, that includes an excerpt of the job log: the failing step,
   with each group printed inside it (one per failed test, a device log) cut to its first lines.
@@ -279,6 +294,7 @@ branch, but after it was implemented, which is cheap for a small task.
 ### `factory:review` (human gate)
 - **→ `release`:** code PR merged by a human. The merge commit is recorded.
 - **→ `verify`:** head changed since verification (e.g. a human pushed commits).
+- **→ `implement`:** the code PR conflicts with the default branch (see `implement`).
 - **→ `implement`:** changes requested on the head.
 - **→ `blocked`:** code PR missing, closed without merging, or merged by the factory.
 
