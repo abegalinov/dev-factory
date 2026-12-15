@@ -51,6 +51,8 @@ Finish with the structured result:
     otherwise `large`.
   - `in_scope` and `out_of_scope`: short items.
   - `assumptions`: what you assume unless a maintainer objects.
+  - `files`: repository paths the change will most likely edit (existing files; a
+    directory ending in `/` for new files). The factory compares them with open PRs.
   - `code_findings`: facts in the repository that change the work (conflicts, hidden
     scope, risks), each with `path`/`line` where they apply.
   - `open_questions`: each with `question` and `suggested_answer`. Empty when the issue

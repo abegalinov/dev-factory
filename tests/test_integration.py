@@ -1277,3 +1277,30 @@ def test_agent_pass_runs_one_agent(tmp_path):
     env.poll("steps")
     env.poll("agents")
     assert len(env.script.prompts) == 2
+
+
+def test_triage_names_open_prs_that_change_the_same_files():
+    env = Env(triage=True)
+
+    def open_pr(branch: str, *paths: str) -> int:
+        env.gh.branches[branch] = env.gh.new_sha()
+        env.gh.files[branch] = set(env.gh.files["main"]) | set(paths)
+        return env.gh.create_pull(REPO, head=branch, base="main", title="t", body="b").number
+
+    same = open_pr("feature/a", "src/settings.py", "src/other.py")
+    other = open_pr("feature/b", "docs/readme.md")
+    n = env.start()
+    env.script.triage(files=("src/settings.py", "src/new/"))
+    env.poll()
+    [body] = triage_comments(env, n)
+    assert "### Overlaps with open PRs" in body
+    assert f"- #{same} PR {same}: `src/settings.py`" in body
+    assert f"#{other} " not in body and "src/other.py" not in body
+
+
+def test_no_overlap_note_without_shared_files():
+    env = Env(triage=True)
+    n = env.start()
+    env.script.triage()
+    env.poll()
+    assert "Overlaps" not in triage_comments(env, n)[0]

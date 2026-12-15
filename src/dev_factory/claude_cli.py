@@ -77,6 +77,7 @@ TRIAGE_SCHEMA = {
         "in_scope": _STRINGS,
         "out_of_scope": _STRINGS,
         "assumptions": _STRINGS,
+        "files": _STRINGS,
         "code_findings": {
             "type": "array",
             "items": {
@@ -102,7 +103,7 @@ TRIAGE_SCHEMA = {
         },
     },
     "required": ["status", "summary", "size", "in_scope", "out_of_scope", "assumptions",
-                 "code_findings", "open_questions"],
+                 "files", "code_findings", "open_questions"],
 }
 
 

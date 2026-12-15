@@ -285,6 +285,14 @@ class FakeGitHub:
     def get_pull(self, repo: str, number: int) -> PullRequest:
         return self._pull(self.pulls[number])
 
+    def open_pulls(self, repo: str) -> list[tuple[int, str, str]]:
+        return [(p.number, f"PR {p.number}", p.head_ref) for p in self.pulls.values()
+                if p.state == "open"]
+
+    def pull_files(self, repo: str, number: int) -> list[str]:
+        p = self.pulls[number]
+        return sorted(self.files.get(p.head_ref, set()) - self.files.get(p.base_ref, set()))
+
     def create_pull(self, repo: str, *, head: str, base: str, title: str,
                     body: str) -> PullRequest:
         self._record("create_pull")
@@ -403,11 +411,12 @@ class AgentScript:
                                        output=output or {}), paths or []))
 
     def triage(self, *questions: str, summary: str = "Add a settings page.",
-               size: str = "large") -> None:
+               size: str = "large", files: tuple[str, ...] = ("src/settings.py",)) -> None:
         """A triage run asking these questions (none: the issue is clear)."""
         self.push("done", output={
             "summary": summary, "size": size, "in_scope": ["the settings page"],
             "out_of_scope": ["the profile page"], "assumptions": ["English only"],
+            "files": list(files),
             "code_findings": [{"path": "a.py", "line": 3, "finding": "a.py has no routes"}],
             "open_questions": [{"question": q, "suggested_answer": "yes"} for q in questions],
         })
