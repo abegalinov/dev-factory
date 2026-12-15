@@ -247,6 +247,16 @@ class GitHubCLI:
         pulls.sort(key=lambda p: (p["state"] == "open", p["number"]), reverse=True)
         return self.get_pull(repo, int(pulls[0]["number"]))
 
+    def open_pulls(self, repo: str) -> list[tuple[int, str, str]]:
+        """(number, title, head branch) of every open PR."""
+        pulls = self._get(f"repos/{repo}/pulls?state=open&per_page=100", paginate=True)
+        return [(int(p["number"]), str(p.get("title") or ""), str(p["head"]["ref"]))
+                for p in pulls or []]
+
+    def pull_files(self, repo: str, number: int) -> list[str]:
+        files = self._get(f"repos/{repo}/pulls/{number}/files?per_page=100", paginate=True)
+        return [str(f["filename"]) for f in files or []]
+
     def get_pull(self, repo: str, number: int) -> PullRequest:
         return PullRequest.from_api(self._get(f"repos/{repo}/pulls/{number}"))
 

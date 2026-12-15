@@ -197,6 +197,10 @@ and the code, and posts one comment tagged `<!-- dev-factory:triage -->` in ASD-
 - **Understanding** of the task, **in scope** and **out of scope**;
 - **Assumptions** it will make unless a maintainer objects;
 - **Found in the code**: facts that change the work (conflicts, hidden scope, risks);
+- **Overlaps with open PRs**: open PRs that change files the triage expects this issue to
+  edit, so the maintainer can merge those first instead of paying for a conflict round. The
+  factory compares the triage's predicted `files` with each open PR's changed files; best
+  effort, left out on a GitHub error;
 - **Questions**, numbered, each with a suggested answer ("1 yes, 2 as suggested").
 
 - **Size**: `small` (a few files, no data model, API, dependency or architecture change) or

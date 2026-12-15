@@ -232,6 +232,32 @@ class Executor:
                   if c.created_at > since and self._maintainer(c.author)]
         return "\n\n".join(items) or None
 
+    def _overlaps(self, number: int, files: object) -> list[str]:
+        """Open PRs that change the files this issue will likely edit: merging one of them
+        first spares a conflict round. Best effort: a GitHub error leaves the note out."""
+        predicted = {str(f).strip() for f in files or [] if str(f).strip()} \
+            if isinstance(files, list) else set()
+        if not predicted:
+            return []
+        own = {spec_branch(number), code_branch(number)}
+
+        def touches(path: str) -> bool:
+            return any(path == p or (p.endswith("/") and path.startswith(p)) for p in predicted)
+        notes = []
+        try:
+            for pr, title, head in self.gh.open_pulls(self.repo):
+                if head in own:
+                    continue
+                shared = sorted(f for f in self.gh.pull_files(self.repo, pr) if touches(f))
+                if shared:
+                    listed = ", ".join(f"`{f}`" for f in shared[:5])
+                    more = f" and {len(shared) - 5} more" if len(shared) > 5 else ""
+                    notes.append(f"#{pr} {title}: {listed}{more}")
+        except GitHubCLIError as exc:
+            log.warning("overlap check failed", extra={"issue": number, "error": str(exc)})
+            return []
+        return notes
+
     def _maintainer(self, login: str) -> bool:
         return login != self.observer.factory_login and self.observer.has_write(login)
 
@@ -506,7 +532,8 @@ class Executor:
         fast_track = agent_cfg.fast_track and result.output.get("size") == "small"
         marker = marker.evolve(fast_track=fast_track)
         body, questions = triage_body(result, marker.triage_round,
-                                      self.policy.max_triage_rounds, fast_track)
+                                      self.policy.max_triage_rounds, fast_track,
+                                      self._overlaps(number, result.output.get("files")))
         posted = self.gh.create_comment(self.repo, number, body)
         if not questions:
             self.write_marker(number, comment, marker.evolve(triaged=True, last_failure=None),
@@ -656,6 +683,7 @@ def demo_body(tag: str, pr: PullRequest, links: list[tuple[str, str]]) -> str:
 
 def triage_body(
     result: AgentResult, round_: int, max_rounds: int, fast_track: bool = False,
+    overlaps: list[str] | None = None,
 ) -> tuple[str, int]:
     """The triage comment, and how many open questions it asks."""
     out = result.output
@@ -685,6 +713,11 @@ def triage_body(
     findings = [f for f in out.get("code_findings") or [] if isinstance(f, dict)]
     if findings:
         parts += ["", "### Found in the code", *map(finding, findings)]
+    if overlaps:
+        parts += ["", "### Overlaps with open PRs",
+                  "These change files this issue will likely edit. Merging them first spares "
+                  "a conflict round (the factory resolves conflicts either way):",
+                  *(f"- {o}" for o in overlaps)]
     if questions:
         parts += ["", f"### Questions ({len(questions)})"]
         for i, q in enumerate(questions, 1):
