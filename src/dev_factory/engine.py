@@ -373,6 +373,16 @@ def _decide_spec_review(snap: Snapshot, marker: StateMarker, policy: PolicyConfi
     return _wait(stage, f"waiting for a human to merge spec PR #{pr.number}")
 
 
+MAX_CONFLICT_RUNS = 2
+
+
+def _conflict(stage: Stage, pr: PullRequest, marker: StateMarker) -> Decision:
+    """GitHub runs no checks on a PR that conflicts with its base: resolve it first."""
+    return _move(stage, Stage.IMPLEMENT,
+                 f"code PR #{pr.number} conflicts with {pr.base_ref}",
+                 marker.evolve(rework_base=pr.head_sha))
+
+
 def _decide_implement(snap: Snapshot, marker: StateMarker, policy: PolicyConfig) -> Decision:
     pr = snap.code_pr
     stage = Stage.IMPLEMENT
@@ -382,7 +392,16 @@ def _decide_implement(snap: Snapshot, marker: StateMarker, policy: PolicyConfig)
         return _block(stage, f"code PR #{pr.number} was closed without merging", marker)
     if pr is not None and (pr.merged or not _needs_rework(pr, marker, snap.code_changes_requested)):
         return _move(stage, Stage.VERIFY, f"code PR #{pr.number} is ready for verification",
-                     marker.evolve(code_pr=pr.number, rework_base=None))
+                     marker.evolve(code_pr=pr.number, rework_base=None, conflict_runs=0))
+    if pr is not None and pr.conflicting:
+        # Not a failed attempt: the PR was fine until the default branch moved under it.
+        if marker.conflict_runs >= MAX_CONFLICT_RUNS:
+            return _block(stage, f"could not resolve the merge conflicts of code PR "
+                                 f"#{pr.number} in {marker.conflict_runs} runs", marker)
+        return Decision(Action.RUN_IMPLEMENT, f"resolve the merge conflicts of code PR "
+                        f"#{pr.number}", stage=stage,
+                        marker=marker.evolve(conflict_runs=marker.conflict_runs + 1,
+                                             rework_base=pr.head_sha))
     if pr is not None and snap.code_changes_requested:
         marker = _fresh_budget(pr, marker)
     if marker.attempt >= policy.max_implementation_attempts:
@@ -402,6 +421,8 @@ def _decide_verify(snap: Snapshot, marker: StateMarker, policy: PolicyConfig) ->
     if pr.merged:
         return _move(stage, Stage.REVIEW, f"code PR #{pr.number} is already merged",
                      marker.evolve(verified_sha=pr.head_sha))
+    if pr.conflicting:
+        return _conflict(stage, pr, marker)
     if snap.needs_local_verification:
         return Decision(Action.RUN_VERIFY, f"run verification on {pr.head_sha[:12]}",
                         stage=stage, marker=marker)
@@ -452,6 +473,8 @@ def _decide_review(snap: Snapshot, marker: StateMarker, policy: PolicyConfig) ->
         return _move(stage, Stage.RELEASE,
                      f"code PR #{pr.number} approved and merged by {pr.merged_by}",
                      marker.evolve(merge_sha=pr.merge_commit_sha, candidate_posted=False))
+    if pr.conflicting:
+        return _conflict(stage, pr, marker)
     if marker.verified_sha != pr.head_sha:
         return _move(stage, Stage.VERIFY, f"head of code PR #{pr.number} changed since "
                                           "verification", marker)

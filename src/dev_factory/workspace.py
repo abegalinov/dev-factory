@@ -35,6 +35,11 @@ class Task:
     worktree: Path
     agent_dir: Path
     base_sha: str
+    # merge_base: the default branch was merged in (uncommitted); files left with conflicts.
+    merging: bool = False
+    conflicts: tuple[str, ...] = ()
+    # Tree the agent copy started from: collect() reports changes against it.
+    start_tree: str = ""
 
 
 class Workspace:
@@ -75,8 +80,11 @@ class Workspace:
         out = self._git("ls-remote", "--heads", "origin", f"refs/heads/{branch}")
         return bool(out.strip())
 
-    def prepare(self, branch: str, base_branch: str) -> Task:
-        """Fresh worktree on the branch (continuing it if it exists remotely) plus an agent copy."""
+    def prepare(self, branch: str, base_branch: str, *, merge_base: bool = False) -> Task:
+        """Fresh worktree on the branch (continuing it if it exists remotely) plus an agent copy.
+
+        merge_base: merge the base branch in without committing, leaving conflict markers in
+        the conflicting files for the agent; commit_and_push then records the merge."""
         self.root.mkdir(parents=True, exist_ok=True)
         self._ensure_clone()
         slug = branch.replace("/", "-")
@@ -90,8 +98,35 @@ class Workspace:
         worktree.parent.mkdir(parents=True, exist_ok=True)
         self._git("worktree", "add", "--force", "-B", branch, str(worktree), start)
         base_sha = self._git("rev-parse", "HEAD", cwd=worktree).strip()
+        merging, conflicts = False, ()
+        if merge_base:
+            merging, conflicts = self._merge(worktree, f"origin/{base_branch}")
+        self._git("add", "--all", cwd=worktree)
+        start_tree = self._git("write-tree", cwd=worktree).strip()
         shutil.copytree(worktree, agent_dir, symlinks=True, ignore=shutil.ignore_patterns(".git"))
-        return Task(branch, worktree, agent_dir, base_sha)
+        return Task(branch, worktree, agent_dir, base_sha, merging, conflicts, start_tree)
+
+    def _merge(self, worktree: Path, ref: str) -> tuple[bool, tuple[str, ...]]:
+        """Merge ref into the worktree without committing: (merge in progress, conflicts)."""
+        name, email = self.author
+        cmd = ["git", *_SAFE_GIT, "-c", f"user.name={name}", "-c", f"user.email={email}",
+               "merge", "--no-ff", "--no-commit", ref]
+        try:
+            result = subprocess.run(cmd, cwd=worktree, text=True, capture_output=True,
+                                    timeout=self.timeout, check=False)
+        except subprocess.TimeoutExpired as exc:
+            raise WorkspaceError("git merge timed out") from exc
+        unmerged = self._git("diff", "--name-only", "--diff-filter=U", "-z", cwd=worktree)
+        conflicts = tuple(p for p in unmerged.split("\0") if p)
+        if result.returncode != 0 and not conflicts:
+            raise WorkspaceError(f"git merge failed: {result.stderr.strip()[-500:]}")
+        # "Already up to date" leaves no MERGE_HEAD: there is nothing to commit.
+        try:
+            self._git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=worktree)
+            merging = True
+        except WorkspaceError:
+            merging = False
+        return merging, conflicts
 
     def collect(self, task: Task) -> list[str]:
         """Mirror the agent copy into the worktree, stage everything, return changed paths."""
@@ -105,8 +140,20 @@ class Workspace:
         shutil.copytree(task.agent_dir, task.worktree, symlinks=True, dirs_exist_ok=True,
                         ignore=shutil.ignore_patterns(".git"))
         self._git("add", "--all", cwd=task.worktree)
-        out = self._git("diff", "--cached", "--no-renames", "--name-only", "-z", cwd=task.worktree)
+        out = self._git("diff", "--cached", "--no-renames", "--name-only", "-z",
+                        *([task.start_tree] if task.start_tree else []), cwd=task.worktree)
         return [p for p in out.split("\0") if p]
+
+    def unresolved(self, task: Task) -> list[str]:
+        """Conflicting files that still hold conflict markers after collect."""
+        found = []
+        for path in task.conflicts:
+            file = task.worktree / path
+            if file.is_file() and not file.is_symlink() and any(
+                    line.startswith((b"<<<<<<< ", b">>>>>>> ")) or line.rstrip() == b"======="
+                    for line in file.read_bytes().splitlines()):
+                found.append(path)
+        return found
 
     def leaks(self, task: Task, paths: list[str], secrets: tuple[str, ...]) -> list[str]:
         """Changed files (after collect) that contain any of the secrets."""

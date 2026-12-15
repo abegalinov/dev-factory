@@ -1151,3 +1151,72 @@ def test_without_fast_track_a_small_task_gets_a_spec_pr():
     env.poll()
     assert env.stage(n) == [L[Stage.SPEC_REVIEW]] and env.spec_pr() is not None
     assert "**Small task:**" not in triage_comments(env, n)[0]
+
+
+# -- merge conflicts ------------------------------------------------------------------------
+
+def _in_review(env: Env) -> int:
+    n = env.to_verify()
+    env.gh.ci(env.code_pr().head_sha)
+    env.poll()
+    assert env.stage(n) == [L[Stage.REVIEW]]
+    return n
+
+
+def test_conflicting_pr_merges_main_and_the_agent_resolves_it(env: Env):
+    n = _in_review(env)
+    attempt = env.marker(n).attempt
+    env.code_pr().conflicting = True  # main moved under the PR
+    env.poll()
+    assert env.stage(n) == [L[Stage.IMPLEMENT]]
+    assert "conflicts with main" in env.gh.comments[n][-1].body
+
+    env.ws.conflicts = ("pubspec.yaml", "src/app.py")
+    env.script.push("done", ["src/app.py", "pubspec.yaml"])
+    env.poll()
+    prompt = env.script.prompts[-1]
+    assert "## Merge conflicts" in prompt and "- `pubspec.yaml`" in prompt
+    assert env.ws.merges == ["factory/impl/1"]
+    assert env.ws.messages[-1].startswith("Merge main into factory/impl/1 and resolve conflicts")
+    assert not env.code_pr().conflicting
+    assert env.marker(n).attempt == attempt  # not a failed attempt
+
+    env.poll()
+    assert env.stage(n) == [L[Stage.VERIFY]]
+    assert env.marker(n).conflict_runs == 0
+
+
+def test_conflicting_pr_in_verify_gets_no_checks_and_is_resolved_first(env: Env):
+    n = env.to_verify()
+    env.code_pr().conflicting = True
+    env.poll()  # no checks will ever come: GitHub skips CI on a conflicting PR
+    assert env.stage(n) == [L[Stage.IMPLEMENT]]
+
+
+def test_a_clean_merge_needs_no_agent(env: Env):
+    n = _in_review(env)
+    env.code_pr().conflicting = True
+    env.poll()
+    runs = len(env.script.prompts)
+    env.poll()  # main moved again meanwhile: the merge is clean now
+    assert len(env.script.prompts) == runs
+    assert env.ws.messages[-1].startswith("Merge main into factory/impl/1")
+    env.poll()
+    assert env.stage(n) == [L[Stage.VERIFY]]
+
+
+def test_unresolved_conflicts_are_not_pushed_and_block_after_two_runs(env: Env):
+    n = _in_review(env)
+    env.code_pr().conflicting = True
+    env.poll()
+    env.ws.conflicts = ("src/app.py",)
+    env.ws.unresolved_paths = ["src/app.py"]
+    pushes = env.gh.count("push")
+    for _ in range(2):
+        env.script.push("done", ["src/app.py"])
+        env.poll()
+    assert env.gh.count("push") == pushes
+    assert "conflict markers remain in src/app.py" in env.marker(n).last_failure
+    env.poll()
+    assert env.stage(n) == [L[Stage.BLOCKED]]
+    assert "could not resolve the merge conflicts" in env.gh.comments[n][-1].body

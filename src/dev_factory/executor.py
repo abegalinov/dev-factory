@@ -244,6 +244,23 @@ class Executor:
                       if self._maintainer(c.author)]
         return tuple(sorted(notes, key=lambda c: c.created_at))
 
+    def _commit_merge(self, snap: Snapshot, task: Task, marker: StateMarker,
+                      comment: Comment | None) -> str:
+        """The default branch merged in without conflicts (it moved since GitHub flagged the
+        PR): record the merge, no agent needed."""
+        number, base = snap.issue.number, self.project.default_branch
+        if not task.merging:
+            note = f"branch {task.branch} already contains {base}"
+            self.write_marker(number, comment, marker.evolve(last_failure=note), note)
+            return note
+        trailers = f"Refs: #{number}"
+        if self.project.config_sha:
+            trailers += f"\nDev-Factory-Config: {self.project.config_sha[:12]}"
+        self.workspace.commit_and_push(task, f"Merge {base} into {task.branch}\n\n{trailers}")
+        note = f"merged {base} into PR #{snap.code_pr.number if snap.code_pr else '?'}"
+        self.write_marker(number, comment, marker, note)
+        return note
+
     def _recover_pushed_branch(self, branch: str, title: str, body: str) -> PullRequest | None:
         """A branch pushed before a crash, without a PR, is completed instead of redone."""
         if self.gh.branch(self.repo, branch) is None:
@@ -337,15 +354,20 @@ class Executor:
         assert agent_cfg is not None
         comment = self.write_marker(number, comment, marker,
                                     f"implementing (attempt {marker.attempt})")
-        task = self.workspace.prepare(branch, self.project.default_branch)
+        merge = snap.code_pr is not None and snap.code_pr.conflicting
+        task = self.workspace.prepare(branch, self.project.default_branch, merge_base=merge)
         try:
+            if merge and not task.conflicts:
+                return self._commit_merge(snap, task, marker, comment)
             prompt = implement_prompt(agent_cfg.implementation_prompt, issue,
                                       self._discussion(snap, snap.code_pr), spec,
                                       marker.last_failure,
                                       self._feedback(snap.code_pr, marker.rework_base),
                                       agent_cfg.instructions,
                                       triage=snap.triage_notes if marker.fast_track else (),
-                                      write_spec=marker.fast_track)
+                                      write_spec=marker.fast_track and not task.merging,
+                                      conflicts=task.conflicts,
+                                      base=self.project.default_branch)
             result = self.agent.run(prompt, cwd=task.agent_dir,
                                     allowed_tools=agent_cfg.implementation_allowed_tools,
                                     image=agent_cfg.image)
@@ -359,6 +381,12 @@ class Executor:
                                   "implementation attempt failed")
                 return f"implementation attempt failed: {result.summary[:200]}"
             changed = self.workspace.collect(task)
+            unresolved = self.workspace.unresolved(task) if task.merging else []
+            if unresolved:
+                failure = f"conflict markers remain in {', '.join(unresolved[:10])}"
+                self.write_marker(number, comment, marker.evolve(last_failure=failure),
+                                  "merge conflicts not resolved")
+                return f"merge conflicts not resolved: {failure}"
             if marker.fast_track and snap.code_pr is None and spec not in changed:
                 self.write_marker(number, comment, marker.evolve(
                     last_failure=f"small task: the agent did not write the spec {spec}"),
@@ -376,14 +404,15 @@ class Executor:
                 return self._block_now(snap, Stage.IMPLEMENT, marker, comment,
                                        "the agent's credential appears in "
                                        f"{', '.join(leaked[:10])}; nothing was pushed")
-            if not changed:
+            if not changed and not task.merging:
                 self.write_marker(number, comment,
                                   marker.evolve(last_failure=_no_changes(result)),
                                   "implementation attempt produced no changes")
                 return "implementation attempt produced no changes"
+            fallback = (f"Merge {self.project.default_branch} into {branch} and resolve "
+                        "conflicts" if task.merging else f"Implement #{number}: {issue.title}")
             self.workspace.commit_and_push(task, commit_message(
-                result, f"Implement #{number}: {issue.title}", number, marker.attempt,
-                self.project.config_sha))
+                result, fallback, number, marker.attempt, self.project.config_sha))
             summary = f"### Agent summary\n{result.summary}"
             if "{{summary}}" in self.project.pr_body_template:
                 body, summary = body.replace("{{summary}}", result.summary), ""
