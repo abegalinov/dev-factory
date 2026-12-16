@@ -651,6 +651,58 @@ def test_release_failure_blocks(env: Env):
     assert env.stage(n) == [L[Stage.BLOCKED]]
 
 
+def _infra_log() -> str:
+    """A job that failed because Docker Hub refused the image pulls."""
+    lines = ["##[group]Run docker compose -f docker-compose.e2e.yml up -d --build",
+             "##[endgroup]",
+             "#9 ERROR: failed to authorize: failed to fetch oauth token: unexpected status "
+             "from POST request to https://auth.docker.io/token: 429 Too Many Requests",
+             "##[error]Process completed with exit code 1."]
+    return "".join(f"2026-12-16T20:23:1{i}.0Z {line}\n" for i, line in enumerate(lines))
+
+
+def test_temporary_check_failure_is_rerun_once():
+    env = Env()
+    n = env.to_verify()
+    before = env.marker(n)
+    sha = env.code_pr().head_sha
+    env.gh.ci(sha, "failure", name="backend-e2e", log=_infra_log())
+    env.poll()
+    assert env.gh.count("rerun_failed_jobs") == 1
+    assert env.stage(n) == [L[Stage.VERIFY]]
+    after = env.marker(n)
+    assert (after.attempt, after.failures) == (before.attempt, before.failures)
+    assert "temporary reason (`#9 ERROR: failed to authorize" in env.gh.comments[n][-1].body
+    # The re-run failed the same way: now it takes the usual course, without another re-run.
+    env.gh.ci(sha, "failure", name="backend-e2e", log=_infra_log(), attempt=2)
+    env.poll()
+    assert env.gh.count("rerun_failed_jobs") == 1
+    assert env.stage(n) == [L[Stage.IMPLEMENT]]
+
+
+def test_temporary_release_failure_reruns_the_runs_the_build_waited_for():
+    from dev_factory.models import WorkflowRun
+    env = Env()
+    n = env.to_verify()
+    env.gh.ci(env.code_pr().head_sha)
+    env.poll()
+    merge_sha = env.gh.merge(env.code_pr().number)
+    env.release.states[merge_sha] = ReleaseState.FAILED
+    env.gh.add_job(77, _infra_log(), name="backend-e2e")
+    tests = WorkflowRun(".github/workflows/pr-tests.yml", "PR tests", "completed", "failure",
+                        "u", id=77)
+    env.release.failed_runs[merge_sha] = (tests,)
+    env.poll()
+    env.poll()
+    assert env.gh.count("rerun_failed_jobs") == 1
+    assert env.stage(n) == [L[Stage.RELEASE]]
+    # It failed again on the re-run: the release blocks.
+    env.release.failed_runs[merge_sha] = (replace(tests, attempt=2),)
+    env.poll()
+    assert env.gh.count("rerun_failed_jobs") == 1
+    assert env.stage(n) == [L[Stage.BLOCKED]]
+
+
 def test_agent_without_image_is_refused():
     env = Env(isolated=False)
     n = env.start()

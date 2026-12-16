@@ -1,6 +1,7 @@
 import json
 import subprocess
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -565,11 +566,16 @@ def test_lock_is_per_account_not_per_runtime_root(monkeypatch, tmp_path):
 
 
 class _ReleaseGitHub:
-    def __init__(self, runs, deployments=(), contains=frozenset()):
+    def __init__(self, runs, deployments=(), contains=frozenset(), history=()):
         self.runs, self.deps, self.contains = list(runs), list(deployments), contains
+        self.history = list(history)
 
     def workflow_runs(self, repo, sha):
         return self.runs
+
+    def workflow_history(self, repo, workflow, branch, limit=10):
+        assert (workflow, branch) == ("build.yml", "main")
+        return self.history
 
     def deployments(self, repo, env):
         return self.deps
@@ -578,16 +584,26 @@ class _ReleaseGitHub:
         return descendant in self.contains
 
 
-def _release(gh):
+_T0 = datetime(2026, 12, 16, 20, 0, tzinfo=UTC)
+
+
+def _release_status(gh, now=_T0):
     from dev_factory.config import ReleaseConfig
     from dev_factory.release import GitHubDeploymentsAdapter
     config = ReleaseConfig(adapter="github-deployments", candidate_workflow="build.yml")
-    return GitHubDeploymentsAdapter(config, gh).status("o/r", "m" * 40).state
+    return GitHubDeploymentsAdapter(config, gh, "main", lambda: now).status("o/r", "m" * 40)
 
 
-def _run(status="completed", conclusion="success"):
+def _release(gh):
+    return _release_status(gh).state
+
+
+def _run(status="completed", conclusion="success", *, workflow="build.yml", sha="m" * 40,
+         attempt=1, created=_T0, updated=None):
     from dev_factory.models import WorkflowRun
-    return WorkflowRun(".github/workflows/build.yml", "build", status, conclusion, "u")
+    return WorkflowRun(f".github/workflows/{workflow}", workflow.removesuffix(".yml"), status,
+                       conclusion, f"u/{workflow}/{sha[:4]}", id=len(workflow), attempt=attempt,
+                       head_sha=sha, created_at=created, updated_at=updated or created)
 
 
 def test_release_deployment_wins_over_an_unfinished_or_cancelled_build():
@@ -681,3 +697,58 @@ def test_issue_locks_exclude_other_holders_until_released(tmp_path):
     assert read_queue(queue) == [{"project": "app", "issue": 1}]
     queue.write_text("not json")
     assert read_queue(queue) == []
+
+
+def test_release_failed_build_names_the_runs_it_waited_for():
+    from dev_factory.engine import ReleaseState
+    tests = _run(conclusion="failure", workflow="pr-tests.yml", created=_T0 - timedelta(5))
+    apk = _run(workflow="apk.yml")
+    status = _release_status(_ReleaseGitHub([_run(conclusion="failure"), tests, apk]))
+    assert status.state is ReleaseState.FAILED
+    assert status.detail == ("build.yml concluded failure: u/build.yml/mmmm; on the same "
+                             "commit pr-tests failed: u/pr-tests.yml/mmmm")
+    assert status.failed_runs == (tests,)
+    # Without such a run, the build's own run failed.
+    alone = _release_status(_ReleaseGitHub([_run(conclusion="failure"), apk]))
+    assert [r.path for r in alone.failed_runs] == [".github/workflows/build.yml"]
+
+
+def test_release_waits_for_a_rerun_of_the_runs_the_build_waited_for():
+    from dev_factory.engine import ReleaseState
+    build = _run(conclusion="failure")
+    running = _run("in_progress", None, workflow="pr-tests.yml", attempt=2)
+    status = _release_status(_ReleaseGitHub([build, running]))
+    assert (status.state, status.detail) == (ReleaseState.BUILDING, "pr-tests is running again")
+    # Passed on the re-run: the build follows, unless it did not start within the grace.
+    passed = _run(workflow="pr-tests.yml", attempt=2, updated=_T0 + timedelta(minutes=5))
+    gh = _ReleaseGitHub([build, passed])
+    assert _release_status(gh, _T0 + timedelta(minutes=10)).state is ReleaseState.BUILDING
+    assert _release_status(gh, _T0 + timedelta(hours=1)).state is ReleaseState.FAILED
+
+
+def test_release_accepts_a_later_build_that_contains_the_commit():
+    from dev_factory.engine import ReleaseState
+    failed = _run(conclusion="failure")
+    later = _run(sha="l" * 40, created=_T0 + timedelta(hours=1))
+    unrelated = _run(sha="x" * 40, created=_T0 + timedelta(hours=2))
+    gh = _ReleaseGitHub([failed], contains={"l" * 40}, history=[unrelated, later, failed])
+    status = _release_status(gh)
+    assert (status.state, status.candidate) == (ReleaseState.READY, "l" * 40)
+    assert "later commit llllllllllll" in status.detail
+    building = replace(later, status="in_progress", conclusion=None)
+    gh.history = [unrelated, building, failed]
+    assert _release(gh) is ReleaseState.BUILDING
+    # Builds from before this commit's own do not count.
+    gh.history = [failed, replace(later, created_at=_T0 - timedelta(hours=1))]
+    assert _release(gh) is ReleaseState.FAILED
+
+
+def test_transient_cause_finds_infrastructure_failures_only():
+    from dev_factory.engine import transient_cause
+    docker = ("#9 ERROR: failed to authorize: failed to fetch oauth token: unexpected status "
+              "from GET request to https://auth.docker.io/token: 401 Unauthorized")
+    assert transient_cause(f"Run docker compose up\n{docker}\n##[error]exit 1") == docker
+    assert transient_cause("npm error code ECONNRESET") == "npm error code ECONNRESET"
+    assert transient_cause("toomanyrequests: You have reached your pull rate limit")
+    for log in ("Expected: <500>\n  Actual: <700>", "error TS2322: Type 'x'", None):
+        assert transient_cause(log) is None

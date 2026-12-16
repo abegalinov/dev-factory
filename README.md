@@ -250,6 +250,9 @@ config/projects/<id>.yaml        📌 registers a repository: name, enabled, age
 
 - Human approval of spec, code and deployment is **not** configurable.
 - Never put tokens in YAML. `gh` and `claude` keep their own credentials.
+- The factory account re-runs failed GitHub Actions jobs once when they failed for a
+  temporary reason, so its token needs Actions write access (classic `repo` scope, or a
+  fine-grained token with Actions: read and write).
 - See [docs/repo-config.md](docs/repo-config.md) and the full example in
   [examples/dev-factory/](examples/dev-factory/).
 

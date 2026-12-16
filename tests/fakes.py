@@ -22,11 +22,13 @@ from dev_factory.models import (
     Check,
     Comment,
     Issue,
+    Job,
     Label,
     LabelEvent,
     PullRequest,
     Review,
     User,
+    WorkflowRun,
 )
 from dev_factory.state_machine import DEFAULT_LABELS
 from dev_factory.workspace import Task, WorkspaceError
@@ -98,6 +100,7 @@ class FakeGitHub:
         self.files: dict[str, set[str]] = defaultdict(set)  # branch -> paths
         self.ci_checks: dict[str, list[Check]] = {}
         self.job_logs: dict[int, str] = {}
+        self.jobs: dict[int, Job] = {}  # Actions jobs behind checks (and failed runs)
         self.pull_bodies: dict[int, str] = {}
         self.contents: dict[tuple[str, str], str] = {}  # (ref, path) -> text
         self.commit_dates: dict[str, datetime] = {}
@@ -185,15 +188,35 @@ class FakeGitHub:
 
     def ci(
         self, sha: str, conclusion: str | None = "success", name: str = "test",
-        log: str | None = None,
+        log: str | None = None, attempt: int = 1,
     ) -> None:
-        """One CI check; with log it is a GitHub Actions job whose log can be fetched."""
+        """One CI check; with log it is a GitHub Actions job (of run 900) whose log can be
+        fetched, on the given attempt of its run."""
         status = "completed" if conclusion else "in_progress"
         job_id = None
         if log is not None:
-            job_id = len(self.job_logs) + 1
-            self.job_logs[job_id] = log
+            job_id = self.add_job(900, log, name=name, conclusion=conclusion,
+                                  attempt=attempt)
         self.ci_checks[sha] = [Check(name, status, conclusion, "", job_id=job_id)]
+
+    def add_job(self, run_id: int, log: str, *, name: str = "test",
+                conclusion: str | None = "failure", attempt: int = 1) -> int:
+        job_id = len(self.job_logs) + 1
+        self.job_logs[job_id] = log
+        self.jobs[job_id] = Job(job_id, name, conclusion, run_id, attempt)
+        return job_id
+
+    def job(self, repo: str, job_id: int) -> Job:
+        return self.jobs[job_id]
+
+    def run_jobs(self, repo: str, run_id: int) -> list[Job]:
+        return [j for j in self.jobs.values() if j.run_id == run_id]
+
+    def rerun_failed_jobs(self, repo: str, run_id: int) -> None:
+        self._record("rerun_failed_jobs")
+        for job_id, job in self.jobs.items():
+            if job.run_id == run_id:
+                self.jobs[job_id] = replace(job, run_attempt=job.run_attempt + 1)
 
     def lifecycle(self, n: int) -> list[str]:
         lifecycle = set(DEFAULT_LABELS.values())
@@ -389,10 +412,11 @@ class FakeGitHub:
 class FakeRelease:
     def __init__(self) -> None:
         self.states: dict[str, ReleaseState] = {}
+        self.failed_runs: dict[str, tuple[WorkflowRun, ...]] = {}
 
     def status(self, repo: str, merge_sha: str) -> ReleaseStatus:
         return ReleaseStatus(self.states.get(merge_sha, ReleaseState.READY), f"img:{merge_sha}",
-                             "fake")
+                             "fake", failed_runs=self.failed_runs.get(merge_sha, ()))
 
 
 @dataclass

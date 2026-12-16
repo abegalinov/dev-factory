@@ -146,6 +146,23 @@ class WorkflowRun:
     status: str
     conclusion: str | None
     url: str
+    id: int = 0
+    attempt: int = 1
+    head_sha: str = ""
+    head_branch: str = ""
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class Job:
+    """A GitHub Actions job of a workflow run (its latest attempt)."""
+
+    id: int
+    name: str
+    conclusion: str | None
+    run_id: int
+    run_attempt: int
 
 
 @dataclass(frozen=True)

@@ -14,15 +14,18 @@ from dev_factory.engine import (
     VERIFY_CONTEXT,
     AIReview,
     CheckState,
+    ReleaseState,
+    Rerun,
     Snapshot,
     changes_requested,
     code_branch,
     spec_branch,
     spec_path,
     summarize_checks,
+    transient_cause,
 )
 from dev_factory.github_cli import GitHubCLI, GitHubCLIError
-from dev_factory.models import Check, Comment, Issue, PullRequest, Review
+from dev_factory.models import Check, Comment, Issue, Job, PullRequest, Review, WorkflowRun
 from dev_factory.release import ReleaseAdapter
 from dev_factory.state_machine import Stage, classify_labels
 
@@ -134,7 +137,10 @@ class Observer:
                 merge_sha = (marker.merge_sha if marker else None) or (
                     pr.merge_commit_sha if pr is not None and pr.merged else None)
                 if merge_sha:
-                    fields["release"] = self.release.status(repo, merge_sha)
+                    release = self.release.status(repo, merge_sha)
+                    if release.state is ReleaseState.FAILED and release.failed_runs:
+                        release = replace(release, rerun=self._rerun(release.failed_runs))
+                    fields["release"] = release
 
         return replace(snap, **fields), marker_comment
 
@@ -167,24 +173,70 @@ class Observer:
         summary = summarize_checks(checks, required)
         fields["checks"] = summary
         if config.mode == "github-checks" and summary.state is CheckState.FAILURE:
-            fields["verification_log"] = self._job_logs(summary.failed)
+            fields["verification_log"], fields["rerun"] = self._job_logs(summary.failed)
         return fields
 
-    def _job_logs(self, failed: tuple[Check, ...]) -> str | None:
+    def _job_logs(self, failed: tuple[Check, ...]) -> tuple[str | None, Rerun | None]:
         """Failing-step excerpts of failed GitHub Actions jobs, so the next attempt sees
-        the actual error (Actions check runs carry no useful title or summary)."""
+        the actual error (Actions check runs carry no useful title or summary), and their
+        runs to re-run if every one of them failed for a temporary reason the first time."""
         parts = []
+        causes: list[str | None] = []
+        run_ids: list[int] = []
         for check in failed:
             if check.job_id is None:
+                causes.append(None)
                 continue
             try:
                 text = self.gh.job_log(self.project.repository, check.job_id)
             except GitHubCLIError as exc:  # best effort: the failure itself is still known
                 log.warning("could not fetch job log", extra={
                     "check": check.name, "job_id": check.job_id, "error": str(exc)})
+                causes.append(None)
                 continue
-            parts.append(f"### {check.name}\n{failed_step_excerpt(text)}")
-        return "\n\n".join(parts) or None
+            excerpt = failed_step_excerpt(text)
+            parts.append(f"### {check.name}\n{excerpt}")
+            causes.append(cause := transient_cause(excerpt))
+            if cause is not None:
+                job = self._job(check.job_id)
+                if job is None or job.run_attempt > 1:
+                    causes[-1] = None
+                elif job.run_id not in run_ids:
+                    run_ids.append(job.run_id)
+        rerun = None
+        if causes and all(causes):
+            rerun = Rerun(tuple(run_ids), str(causes[0]))
+        return "\n\n".join(parts) or None, rerun
+
+    def _rerun(self, runs: tuple[WorkflowRun, ...]) -> Rerun | None:
+        """The re-run of failed workflow runs if each failed job of each, on its first
+        attempt, failed for a temporary reason."""
+        repo = self.project.repository
+        causes = []
+        try:
+            for run in runs:
+                if run.attempt > 1:
+                    return None
+                jobs = [j for j in self.gh.run_jobs(repo, run.id)
+                        if j.conclusion in ("failure", "timed_out")]
+                if not jobs:
+                    return None
+                for job in jobs:
+                    cause = transient_cause(failed_step_excerpt(self.gh.job_log(repo, job.id)))
+                    if cause is None:
+                        return None
+                    causes.append(cause)
+        except GitHubCLIError as exc:  # then the failure stands, as before
+            log.warning("could not read failed runs", extra={"error": str(exc)})
+            return None
+        return Rerun(tuple(r.id for r in runs), causes[0]) if causes else None
+
+    def _job(self, job_id: int) -> Job | None:
+        try:
+            return self.gh.job(self.project.repository, job_id)
+        except GitHubCLIError as exc:  # then no re-run: the failure takes its usual course
+            log.warning("could not fetch job", extra={"job_id": job_id, "error": str(exc)})
+            return None
 
     def _verification_log(self, pr_number: int, head_sha: str) -> str | None:
         tag = verification_log_tag(head_sha)

@@ -13,7 +13,7 @@ from enum import StrEnum
 from dev_factory.config import PolicyConfig
 from dev_factory.github_cli import PASSING_CONCLUSIONS
 from dev_factory.marker import StateMarker
-from dev_factory.models import Check, Comment, Issue, PullRequest, Review
+from dev_factory.models import Check, Comment, Issue, PullRequest, Review, WorkflowRun
 from dev_factory.state_machine import LabelState, Stage, require_transition
 
 # Commit status posted when the factory runs verification itself (mode: container).
@@ -114,10 +114,24 @@ class ReleaseState(StrEnum):
 
 
 @dataclass(frozen=True)
+class Rerun:
+    """GitHub Actions runs that failed on their first attempt for a temporary reason of the
+    infrastructure (a registry, the network): re-running their failed jobs once usually
+    passes."""
+
+    run_ids: tuple[int, ...]
+    cause: str
+
+
+@dataclass(frozen=True)
 class ReleaseStatus:
     state: ReleaseState
     candidate: str
     detail: str = ""
+    # A FAILED build: the runs that failed (the build's own, or those it waited for), and
+    # the re-run of them that may fix it (the observer decides from their logs).
+    failed_runs: tuple[WorkflowRun, ...] = ()
+    rerun: Rerun | None = None
 
 
 @dataclass(frozen=True)
@@ -145,6 +159,8 @@ class Snapshot:
     needs_local_verification: bool = False
     # Output tail of a failed container verification, fed to the next attempt.
     verification_log: str | None = None
+    # Failed checks that all failed for a temporary reason, on their first attempt.
+    rerun: Rerun | None = None
     release: ReleaseStatus | None = None
     # Automated review (agent.review): the factory's review of the stage's PR head, if any.
     review_enabled: bool = False
@@ -171,6 +187,7 @@ class Action(StrEnum):
     RUN_TRIAGE = "run_triage"
     ANNOUNCE_CANDIDATE = "announce_candidate"
     APPLY_PROTECTED = "apply_protected"
+    RERUN = "rerun"  # re-run the failed jobs of GitHub Actions runs
     CLOSE = "close"
 
 
@@ -460,6 +477,11 @@ def _decide_verify(snap: Snapshot, marker: StateMarker, policy: PolicyConfig) ->
             f"{c.name}: {c.conclusion}" + (f" ({c.summary})" if c.summary else "")
             for c in checks.failed
         )[:1000]
+        if snap.rerun is not None:
+            # Not the code's fault: no attempt is spent and nothing is recorded.
+            return Decision(Action.RERUN, f"{failure} for a temporary reason "
+                            f"(`{snap.rerun.cause}`); re-running the failed jobs once",
+                            stage=stage, marker=marker)
         detail = failure
         if snap.verification_log:
             detail += f"\n\nVerification output (tail):\n{snap.verification_log[-20_000:]}"
@@ -525,6 +547,25 @@ def failure_fingerprint(failure: str, log: str | None) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
+# Failures of the infrastructure rather than the code: registries and package mirrors
+# refusing or rate-limiting, the network, the runner. Matched in failed jobs' logs.
+_TRANSIENT = re.compile(
+    r"429 Too Many Requests|toomanyrequests|rate limit exceeded|API rate limit"
+    r"|failed to fetch oauth token|TLS handshake timeout|i/o timeout"
+    r"|connection reset by peer|ECONNRESET|ETIMEDOUT|EAI_AGAIN|Could not resolve host"
+    r"|\b50[234] (Bad Gateway|Service Unavailable|Gateway Time-?out)"
+    r"|The runner has received a shutdown signal|lost communication with the server",
+    re.IGNORECASE)
+
+
+def transient_cause(log: str | None) -> str | None:
+    """The first log line showing a temporary infrastructure failure, if any."""
+    for line in (log or "").splitlines():
+        if _TRANSIENT.search(line):
+            return line.strip().replace("`", "'")[:300]
+    return None
+
+
 def failure_summary(failure: str, log: str | None, limit: int = 600) -> str:
     """A few lines saying what failed, for the history of attempts."""
     return "\n".join([failure, *_key_lines(log)[:8]])[:limit]
@@ -559,6 +600,10 @@ def _decide_release(snap: Snapshot, marker: StateMarker, policy: PolicyConfig) -
     release = snap.release
     if release is None:
         return _block(stage, "the merged code PR or its merge commit could not be found", marker)
+    if release.state is ReleaseState.FAILED and release.rerun is not None:
+        return Decision(Action.RERUN, f"release candidate failed: {release.detail}; it "
+                        f"failed for a temporary reason (`{release.rerun.cause}`), re-running "
+                        "the failed jobs once", stage=stage, marker=marker)
     if release.state is ReleaseState.FAILED:
         return _block(stage, f"release candidate failed: {release.detail}", marker)
     if release.state is ReleaseState.BUILDING:
