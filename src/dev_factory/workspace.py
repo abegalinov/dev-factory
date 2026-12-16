@@ -155,6 +155,28 @@ class Workspace:
                 found.append(path)
         return found
 
+    def hold_back(self, task: Task, paths: list[str]) -> str:
+        """Take the staged changes to paths (after collect) out of the commit: returns them
+        as a patch, and restores those paths to the branch's version."""
+        specs = [f":(literal){p}" for p in paths]
+        patch = self._git("diff", "--cached", "--binary", "--no-renames", "--", *specs,
+                          cwd=task.worktree)
+        self._git("restore", "--source=HEAD", "--staged", "--worktree", "--", *specs,
+                  cwd=task.worktree)
+        return patch
+
+    def apply_patch(self, task: Task, patch: str) -> list[str]:
+        """Apply a patch to the worktree and stage it; returns the paths it changes."""
+        file = task.worktree.parent / f"{task.worktree.name}.patch"
+        file.write_text(patch, encoding="utf-8")
+        try:
+            numstat = self._git("apply", "--numstat", "-z", str(file), cwd=task.worktree)
+            self._git("apply", "--index", str(file), cwd=task.worktree)
+        finally:
+            file.unlink(missing_ok=True)
+        # -z: "added<TAB>deleted<TAB>path<NUL>", paths unquoted
+        return [e.split("\t", 2)[2] for e in numstat.split("\0") if e.count("\t") >= 2]
+
     def commit_diff(self, sha: str, limit: int = 4000) -> str:
         """Subject and diff of one commit (just the subject for a merge), cut to limit."""
         out = self._git("show", "--no-color", "--format=%s", "--diff-merges=off", sha,

@@ -115,6 +115,7 @@ The factory keeps one comment per issue, authored by the factory identity and ed
 | `merge_sha`        | Merge commit of the code PR (the release candidate source)              |
 | `candidate_posted` | Release candidate announcement done                                     |
 | `conflict_runs`    | Runs that merged the default branch into the conflicting code PR head   |
+| `held_patch`       | Digest of the protected change waiting for `/apply-protected`           |
 | `failures`         | The code PR's last 4 check failures: head, attempt, fingerprint, summary; kept across human relabels |
 | `updated_at`       | Last write time, used to tell human relabels from interrupted transitions |
 
@@ -248,9 +249,25 @@ branch, but after it was implemented, which is cheap for a small task.
 - **Precondition:** the approved spec is on the default branch (small tasks: none yet; the code
   PR adds it), otherwise → `blocked`.
 - **Run agent** when there is no code PR, or rework is due. The worktree continues the existing code branch.
-- **Protected paths** (baseline `.github/**` and `.dev-factory/**`, plus the spec directory and
-  the repository's `agent.protected_paths`): any change to them → `blocked`. CI definitions can
-  expose secrets and the factory config must change only through human PRs.
+- **Protected paths.** Every agent (triage, spec, implementation, review) is told which paths
+  are protected, so a spec that needs a protected change lists it under "Maintainer approval
+  needed" before it is approved.
+  - **Never by an agent:** the baseline `.github/**` and `.dev-factory/**`, and the spec
+    directory. Any change to them → `blocked`. CI definitions can expose secrets, and the
+    factory config must change only through human PRs.
+  - **With approval:** the repository's own `agent.protected_paths` (signing, deployment,
+    infrastructure). The run pushes everything else and holds that part back. It posts the
+    exact diff on the issue, tagged `<!-- dev-factory:protected <sha256> -->`, and the
+    marker's `held_patch` records the digest. The issue stays in `implement` and waits.
+    - A maintainer comments `/apply-protected` on the issue. The factory then applies
+      exactly the posted diff to the code branch, commits it as approved by that maintainer,
+      opens the PR if there was none, and continues to `verify`.
+    - To refuse, a maintainer comments what to do instead and relabels to `implement`. The
+      relabel drops the held change.
+    - A diff that is binary, too large for a comment, or contains the agent's credential
+      → `blocked`. So does a held comment edited since (its digest no longer matches), or a
+      diff that no longer applies to the branch.
+    - During a merge-conflict run, any protected change → `blocked`.
 - **Merge conflicts:** when GitHub reports the code PR as conflicting with the default branch,
   the run first merges the default branch into the worktree (no commit yet).
   - A clean merge is committed and pushed without the agent.
@@ -265,7 +282,8 @@ branch, but after it was implemented, which is cheap for a small task.
 - **→ `verify`:** code PR open with no rework due (or already merged).
 - **→ `needs-input`:** Claude returned questions.
 - **→ `blocked`:** attempts exhausted; conflicts not resolved in two runs; code PR closed
-  without merging; protected path changed.
+  without merging; a never-by-an-agent path changed; a held protected change that cannot be
+  posted or applied.
 
 ### `factory:verify`
 - Reads check runs and commit statuses for the code PR head. **PR code never runs in the

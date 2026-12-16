@@ -38,6 +38,9 @@ class StateMarker:
     # Recent check failures of the code PR, oldest first: {"sha", "attempt", "fp", "summary"}.
     # Kept across human relabels, so a restarted issue still knows what was tried.
     failures: tuple[dict, ...] = ()
+    # SHA-256 of the agent's change to protected paths, held back and posted on the issue
+    # until a maintainer approves it with /apply-protected.
+    held_patch: str | None = None
     # Default-branch commit of the repository's .dev-factory/ config last used for this issue.
     config_sha: str | None = None
     updated_at: str | None = None

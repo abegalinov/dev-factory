@@ -154,6 +154,10 @@ class Snapshot:
     # Triage (agent.triage): the factory's triage comments on the issue, oldest first.
     triage_enabled: bool = False
     triage_notes: tuple[Comment, ...] = ()
+    # The held protected change (marker.held_patch) as posted on the issue, if intact, and
+    # the maintainer who approved it.
+    held_patch: str | None = None
+    held_approved_by: str | None = None
 
 
 class Action(StrEnum):
@@ -166,13 +170,14 @@ class Action(StrEnum):
     RUN_REVIEW = "run_review"
     RUN_TRIAGE = "run_triage"
     ANNOUNCE_CANDIDATE = "announce_candidate"
+    APPLY_PROTECTED = "apply_protected"
     CLOSE = "close"
 
 
 AGENT_ACTIONS = frozenset({Action.RUN_SPEC, Action.RUN_IMPLEMENT, Action.RUN_REVIEW,
                            Action.RUN_TRIAGE})
 # Long-running actions; at most runtime.max_agent_runs_per_poll of them per poll.
-HEAVY_ACTIONS = AGENT_ACTIONS | {Action.RUN_VERIFY}
+HEAVY_ACTIONS = AGENT_ACTIONS | {Action.RUN_VERIFY, Action.APPLY_PROTECTED}
 
 
 @dataclass(frozen=True)
@@ -391,6 +396,15 @@ def _decide_implement(snap: Snapshot, marker: StateMarker, policy: PolicyConfig)
         return _block(stage, "the approved spec is not on the default branch", marker)
     if pr is not None and pr.closed_unmerged:
         return _block(stage, f"code PR #{pr.number} was closed without merging", marker)
+    if marker.held_patch:
+        if snap.held_patch is None:
+            return _block(stage, "the protected change held for approval is missing or was "
+                                 "edited on the issue", marker)
+        if snap.held_approved_by:
+            return Decision(Action.APPLY_PROTECTED, f"apply the protected change approved by "
+                            f"{snap.held_approved_by}", stage=stage, marker=marker)
+        return _wait(stage, "waiting for a maintainer to approve the protected change "
+                            "(/apply-protected)")
     if pr is not None and (pr.merged or not _needs_rework(pr, marker, snap.code_changes_requested)):
         return _move(stage, Stage.VERIFY, f"code PR #{pr.number} is ready for verification",
                      marker.evolve(code_pr=pr.number, rework_base=None, conflict_runs=0))
