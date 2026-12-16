@@ -281,7 +281,8 @@ def cmd_poll(config_dir: Path, work: str = "all") -> int:
         runner = DockerRunner(factory.docker, scratch_root=factory.runtime_root / "scratch")
         poller = Factory(
             factory, projects, gh, ClaudeCLI(factory.claude, runner),
-            make_release=lambda project: make_adapter(project.release, gh),
+            make_release=lambda project: make_adapter(project.release, gh,
+                                                         project.default_branch),
             make_workspace=make_workspace,
             clock=lambda: datetime.now(UTC),
             runner=runner,

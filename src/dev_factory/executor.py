@@ -92,6 +92,7 @@ class Executor:
             Action.RUN_TRIAGE: self.run_triage,
             Action.ANNOUNCE_CANDIDATE: self.announce_candidate,
             Action.APPLY_PROTECTED: self.apply_protected,
+            Action.RERUN: self.rerun,
             Action.CLOSE: self.close,
         }.get(decision.action)
         if handler is None:
@@ -742,6 +743,26 @@ class Executor:
         self.write_marker(snap.issue.number, comment, decision.marker,
                           f"release candidate {snap.release.candidate} announced")
         return "release candidate announced"
+
+    def rerun(self, snap: Snapshot, decision: Decision, comment: Comment | None) -> str:
+        """Re-runs the failed jobs of runs that failed for a temporary reason. Once: GitHub
+        counts the attempt, and a run past its first is never re-run."""
+        rerun = snap.rerun or (snap.release.rerun if snap.release else None)
+        assert rerun is not None and decision.marker is not None and decision.stage is not None
+        self._fresh_check(snap)
+        number = snap.issue.number
+        try:
+            for run_id in rerun.run_ids:
+                self.gh.rerun_failed_jobs(self.repo, run_id)
+        except GitHubCLIError as exc:
+            reason = f"{decision.reason}, but the re-run failed: {exc}"[:2000]
+            return self.transition(snap, Decision(
+                Action.TRANSITION, reason, stage=decision.stage, target=Stage.BLOCKED,
+                marker=decision.marker.evolve(stage=Stage.BLOCKED, last_failure=reason)),
+                comment)
+        self.write_marker(number, comment, decision.marker, decision.reason)
+        self.gh.create_comment(self.repo, number, f"**{SIGNATURE}:** {decision.reason}.")
+        return f"re-ran {len(rerun.run_ids)} run(s)"
 
     def close(self, snap: Snapshot, decision: Decision, comment: Comment | None) -> str:
         assert decision.marker is not None

@@ -308,6 +308,13 @@ branch, but after it was implemented, which is cheap for a small task.
   recording itself is the repository's CI; PR code never runs in the orchestrator.
 - **→ `implement`:** the code PR conflicts with the default branch. GitHub runs no
   `pull_request` CI on a conflicting PR, so the checks would never come.
+- **Temporary failures:** when every failed check is a GitHub Actions job on its run's first
+  attempt, and each job's log excerpt shows a failure of the infrastructure rather than the
+  code (a registry or mirror refusing or rate-limiting, `429 Too Many Requests`, a failed
+  token fetch, connection resets, DNS or TLS timeouts, a lost runner), the factory re-runs the
+  failed jobs once and comments why. No attempt is spent and nothing is recorded. If the
+  re-run fails as well, the failure takes the usual course below. A test whose own output
+  contains such a line costs one needless re-run, never more.
 - **→ `implement`:** a check failed and attempts remain. The failure is fed to the next attempt.
   For a failed GitHub Actions job, that includes an excerpt of the job log: the failing step,
   with each group printed inside it (one per failed test, a device log) cut to its first lines.
@@ -344,9 +351,18 @@ privileged credentials and never deploys.
 - A successful deployment containing the merge commit is checked first: it closes the issue
   even if the commit's own build never finished (a later commit's build shipped it).
 - Candidate ready → announced once on the issue.
+- Candidate workflow cancelled or failed on the merge commit, but its run on a later commit
+  of the default branch that contains the merge commit succeeded → that build is the
+  candidate (announced as above); while such a run is in progress → keep waiting.
 - Candidate workflow cancelled on every run (superseded in its concurrency group) → keep
   waiting for the deployment of the later commit that carries it.
-- Candidate workflow failed → `blocked`.
+- Candidate workflow failed: the factory looks at the other workflow runs of the merge commit
+  that failed, usually the tests the build waits for, or else the build's own run. If each of
+  their failed jobs failed for a temporary reason on the first attempt (see `verify`), it
+  re-runs their failed jobs once and keeps waiting: while a re-run is in progress, and for
+  30 minutes after it passed for the build to start again. Otherwise → `blocked`, naming the
+  failed runs as well as the build (a re-run of the build alone repeats the tests' old
+  result).
 - The deployment approval gate belongs to the repository owner, e.g. a GitHub Environment with
   required reviewers.
 

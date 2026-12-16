@@ -19,6 +19,7 @@ from dev_factory.models import (
     Comment,
     Deployment,
     Issue,
+    Job,
     Label,
     LabelEvent,
     PullRequest,
@@ -381,13 +382,26 @@ class GitHubCLI:
 
     def workflow_runs(self, repo: str, sha: str) -> list[WorkflowRun]:
         data = self._get(f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100")
-        return [
-            WorkflowRun(
-                path=r.get("path", ""), name=r.get("name", ""), status=r["status"],
-                conclusion=r.get("conclusion"), url=r.get("html_url", ""),
-            )
-            for r in data.get("workflow_runs", [])
-        ]
+        return [_workflow_run(r) for r in data.get("workflow_runs", [])]
+
+    def workflow_history(self, repo: str, workflow: str, branch: str,
+                         limit: int = 10) -> list[WorkflowRun]:
+        """The newest runs of a workflow (file name) on a branch; [] for an unknown one."""
+        data = self._get_or_none(
+            f"repos/{repo}/actions/workflows/{quote(workflow, safe='')}/runs"
+            f"?branch={quote(branch, safe='')}&per_page={limit}")
+        return [_workflow_run(r) for r in (data or {}).get("workflow_runs", [])]
+
+    def job(self, repo: str, job_id: int) -> Job:
+        return _job(self._get(f"repos/{repo}/actions/jobs/{job_id}"))
+
+    def run_jobs(self, repo: str, run_id: int) -> list[Job]:
+        """The jobs of a workflow run's latest attempt."""
+        data = self._get(f"repos/{repo}/actions/runs/{run_id}/jobs?filter=latest&per_page=100")
+        return [_job(j) for j in data.get("jobs", [])]
+
+    def rerun_failed_jobs(self, repo: str, run_id: int) -> None:
+        self._mutate("POST", f"repos/{repo}/actions/runs/{run_id}/rerun-failed-jobs")
 
     # -- artifacts and release assets (demo videos) --------------------------
 
@@ -440,6 +454,21 @@ def _page_items(page: dict[str, Any]) -> list[Any]:
         if key in page:
             return page[key]
     raise GitHubCLIError(f"Unexpected paginated object keys: {sorted(page)}")
+
+
+def _workflow_run(r: dict[str, Any]) -> WorkflowRun:
+    return WorkflowRun(
+        path=r.get("path", ""), name=r.get("name", ""), status=r["status"],
+        conclusion=r.get("conclusion"), url=r.get("html_url", ""), id=int(r.get("id", 0)),
+        attempt=int(r.get("run_attempt") or 1), head_sha=r.get("head_sha", ""),
+        head_branch=r.get("head_branch") or "", created_at=parse_time(r.get("created_at")),
+        updated_at=parse_time(r.get("updated_at")),
+    )
+
+
+def _job(j: dict[str, Any]) -> Job:
+    return Job(id=int(j["id"]), name=j.get("name", ""), conclusion=j.get("conclusion"),
+               run_id=int(j["run_id"]), run_attempt=int(j.get("run_attempt") or 1))
 
 
 _JOB_URL = re.compile(r"/actions/runs/\d+/job/(\d+)")
