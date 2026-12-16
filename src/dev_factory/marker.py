@@ -35,6 +35,9 @@ class StateMarker:
     fast_track: bool = False
     # Runs that merged the default branch into a conflicting code PR, for its current head.
     conflict_runs: int = 0
+    # Recent check failures of the code PR, oldest first: {"sha", "attempt", "fp", "summary"}.
+    # Kept across human relabels, so a restarted issue still knows what was tried.
+    failures: tuple[dict, ...] = ()
     # Default-branch commit of the repository's .dev-factory/ config last used for this issue.
     config_sha: str | None = None
     updated_at: str | None = None
@@ -75,6 +78,7 @@ def parse(body: str) -> StateMarker | None:
         data["stage"] = Stage(data["stage"])
         if data.get("resume_stage"):
             data["resume_stage"] = Stage(data["resume_stage"])
+        data["failures"] = tuple(f for f in data.get("failures") or () if isinstance(f, dict))
         return StateMarker(**data)
     except (KeyError, ValueError, TypeError):
         return None

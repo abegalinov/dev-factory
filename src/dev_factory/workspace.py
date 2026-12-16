@@ -155,6 +155,12 @@ class Workspace:
                 found.append(path)
         return found
 
+    def commit_diff(self, sha: str, limit: int = 4000) -> str:
+        """Subject and diff of one commit (just the subject for a merge), cut to limit."""
+        out = self._git("show", "--no-color", "--format=%s", "--diff-merges=off", sha,
+                        cwd=self.repo_dir)
+        return out if len(out) <= limit else out[:limit] + "\n[diff cut]"
+
     def leaks(self, task: Task, paths: list[str], secrets: tuple[str, ...]) -> list[str]:
         """Changed files (after collect) that contain any of the secrets."""
         needles = [s.encode() for s in secrets]

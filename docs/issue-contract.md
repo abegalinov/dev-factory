@@ -115,6 +115,7 @@ The factory keeps one comment per issue, authored by the factory identity and ed
 | `merge_sha`        | Merge commit of the code PR (the release candidate source)              |
 | `candidate_posted` | Release candidate announcement done                                     |
 | `conflict_runs`    | Runs that merged the default branch into the conflicting code PR head   |
+| `failures`         | The code PR's last 4 check failures: head, attempt, fingerprint, summary; kept across human relabels |
 | `updated_at`       | Last write time, used to tell human relabels from interrupted transitions |
 
 Rules:
@@ -292,6 +293,17 @@ branch, but after it was implemented, which is cheap for a small task.
 - **→ `implement`:** a check failed and attempts remain. The failure is fed to the next attempt.
   For a failed GitHub Actions job, that includes an excerpt of the job log: the failing step,
   with each group printed inside it (one per failed test, a device log) cut to its first lines.
+- **Attempt history:** each failure is recorded in the marker's `failures` with a
+  fingerprint: the failed checks and the log lines naming failed tests and their
+  expected and actual values, without timings or ids. The next attempt sees every recorded
+  failure with the diff of the commit that failed, and is told when the latest failure is
+  identical to an earlier one. The history survives a human relabel, so a restarted issue
+  does not repeat what was tried.
+- **→ `blocked`:** an agent attempt failed exactly like an earlier commit of this PR. The
+  attempts go in circles, or the change had no effect, and more attempts would only repeat
+  guesses. Comment a hint, then relabel to `implement`: the agent gets one more attempt with
+  the hint and the history. A failure with no log to compare, a run that only merged the
+  default branch, and the first verification after a relabel never count as repeats.
 - **→ `blocked`:** a check failed with no attempts left; checks missing or pending
   `policy.checks_timeout_minutes` after the head commit.
 

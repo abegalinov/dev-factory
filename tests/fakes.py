@@ -488,6 +488,7 @@ class FakeWorkspace:
         self.conflicts: tuple[str, ...] = ()
         self.unresolved_paths: list[str] = []
         self.merges: list[str] = []
+        self.diffs: dict[str, str] = {}  # sha -> what commit_diff returns
 
     def prepare(self, branch: str, base_branch: str, *, merge_base: bool = False) -> Task:
         self.prepared.append(branch)
@@ -499,6 +500,9 @@ class FakeWorkspace:
 
     def unresolved(self, task: Task) -> list[str]:
         return [p for p in self.unresolved_paths if p in task.conflicts]
+
+    def commit_diff(self, sha: str, limit: int = 4000) -> str:
+        return self.diffs.get(sha, f"(no diff recorded for {sha})")
 
     def collect(self, task: Task) -> list[str]:
         self._last_paths = sorted(self.pending.pop(task.agent_dir, []))
@@ -514,6 +518,8 @@ class FakeWorkspace:
         base_files = self.gh.files.get(task.branch) or self.gh.files["main"]
         self.gh.files[task.branch] = set(base_files) | set(self._last_paths)
         self.gh.branches[task.branch] = sha
+        self.diffs[sha] = f"{message.splitlines()[0]}\n" + "\n".join(
+            f"+++ b/{p}" for p in self._last_paths)
         for p in self.gh.pulls.values():
             if p.head_ref == task.branch and p.state == "open":
                 p.head_sha = sha

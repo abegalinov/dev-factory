@@ -9,7 +9,7 @@ from dev_factory import marker as markers
 from dev_factory.claude_cli import AgentResult, ClaudeCLI, parse_result
 from dev_factory.config import ClaudeConfig, DockerConfig
 from dev_factory.container import DockerRunner
-from dev_factory.engine import CheckState, changes_requested, summarize_checks
+from dev_factory.engine import CheckState, changes_requested, failure_fingerprint, summarize_checks
 from dev_factory.executor import demo_files, review_body
 from dev_factory.github_cli import GitHubCLI, GitHubCLIError, NotFoundError
 from dev_factory.labels import catalog, plan_bootstrap, priority_rank
@@ -29,6 +29,27 @@ def test_marker_round_trip():
     body = markers.render(m, "status")
     assert "-->" not in body.split("\n", 1)[0][:-4]  # payload cannot close the comment
     assert markers.parse(body) == m
+
+
+def test_marker_round_trip_keeps_failures():
+    m = markers.StateMarker(stage=Stage.IMPLEMENT, failures=(
+        {"sha": "abc", "attempt": 1, "fp": "f1", "summary": "test: failure"},))
+    assert markers.parse(markers.render(m, "status")) == m
+
+
+def test_failure_fingerprint_ignores_timings_and_ids_only():
+    log = ("\u274c test/a_test.dart: field stays visible (failed)\n"
+           "Expected: a value less than or equal to <500>\n  Actual: <598.0>\n"
+           "loading 3.2s, run 49791619091 at 061c5592f051\n"
+           "##[error]428 tests passed, 1 failed.")
+    same = log.replace("3.2s", "4.9s").replace("49791619091", "49803150567")
+    assert failure_fingerprint("ci: failure", log) == failure_fingerprint("ci: failure", same)
+    assert failure_fingerprint("ci: failure", log) != failure_fingerprint(
+        "ci: failure", log.replace("<598.0>", "<512.0>"))
+    assert failure_fingerprint("ci: failure", None) == ""  # nothing to compare
+    exit_only = "##[error]Process completed with exit code 1."
+    assert failure_fingerprint("ci: failure", "lint A\n" + exit_only) != failure_fingerprint(
+        "ci: failure", "lint B\n" + exit_only)
 
 
 @pytest.mark.parametrize("body", [
@@ -249,6 +270,8 @@ def test_workspace_round_trip(tmp_path, remote):
     again = ws.prepare("factory/spec/1", "main")  # continues the existing branch
     assert (again.agent_dir / "specs" / "issue-1.md").exists()
     assert again.base_sha == sha
+    diff = ws.commit_diff(sha)  # what an attempt changed, for the next one
+    assert diff.startswith("spec\n") and "+spec" in diff and "-hello" in diff
 
 
 def test_workspace_merges_the_base_and_reports_only_the_agents_changes(tmp_path, remote):

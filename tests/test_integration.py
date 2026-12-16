@@ -442,6 +442,75 @@ def test_failed_actions_job_log_feeds_next_attempt():
     assert "test/a_test.dart:58:10" in env.script.prompts[-1]
 
 
+def _test_log(actual: str) -> str:
+    """A failed `flutter test` job log, as GitHub Actions returns it."""
+    lines = ["##[group]Run flutter test", "##[endgroup]",
+             "\u274c test/dialog_test.dart: field stays visible (failed)",
+             "Expected: a value less than or equal to <500>", f"  Actual: <{actual}>",
+             "##[error]428 tests passed, 1 failed.",
+             "##[error]Process completed with exit code 1."]
+    return "".join(f"2026-12-16T12:0{i}:00.0Z {line}\n" for i, line in enumerate(lines))
+
+
+def test_same_failure_after_an_attempt_blocks_with_history():
+    env = Env()
+    n = env.to_verify()
+    env.gh.ci(env.code_pr().head_sha, "failure", log=_test_log("598.0"))
+    env.poll()
+    assert env.stage(n) == [L[Stage.IMPLEMENT]]
+    first = env.code_pr().head_sha
+
+    env.script.push("done", ["test/dialog_test.dart"])
+    env.poll()
+    prompt = env.script.prompts[-1]
+    assert "## Earlier attempts on this PR" in prompt and "Actual: <598.0>" in prompt
+    assert "CI failed exactly" not in prompt
+    assert env.stage(n) == [L[Stage.VERIFY]]
+
+    # The agent's change did not move the failure: stop instead of guessing again.
+    env.gh.ci(env.code_pr().head_sha, "failure", log=_test_log("598.0"))
+    env.poll()
+    assert env.stage(n) == [L[Stage.BLOCKED]]
+    assert any(f"attempt 2 failed exactly like commit {first[:12]}" in c.body
+               for c in env.gh.factory_comments(n))
+    assert [f["sha"] for f in env.marker(n).failures] == [first, env.code_pr().head_sha]
+
+    # A human restarts it: one more attempt, told that nothing changed and what was tried.
+    env.gh.relabel(n, L[Stage.IMPLEMENT])
+    env.poll()  # the PR needs no rework yet: straight to verify
+    env.poll()  # whose checks still fail: back to implement, without a new attempt
+    assert env.stage(n) == [L[Stage.IMPLEMENT]]
+    env.script.push("done", ["src/dialog.dart"])
+    env.poll()
+    prompt = env.script.prompts[-1]
+    assert f"CI failed exactly as it did after commit {first[:8]}" in prompt
+    assert "+++ b/test/dialog_test.dart" in prompt  # the earlier attempt's diff
+
+    env.gh.ci(env.code_pr().head_sha, "failure", log=_test_log("598.0"))
+    env.poll()
+    assert env.stage(n) == [L[Stage.BLOCKED]]
+    assert len(env.marker(n).failures) == 3  # the re-verified head replaced its own entry
+
+
+def test_changed_failure_keeps_trying_until_it_comes_back():
+    env = Env(max_impl=5)
+    n = env.to_verify()
+    env.gh.ci(env.code_pr().head_sha, "failure", log=_test_log("598.0"))
+    env.poll()
+    env.script.push("done", ["test/dialog_test.dart"])
+    env.poll()
+    env.gh.ci(env.code_pr().head_sha, "failure", log=_test_log("512.0"))
+    env.poll()
+    assert env.stage(n) == [L[Stage.IMPLEMENT]]  # a different failure: progress
+
+    # The next change brings back the first failure: the attempts go in circles.
+    env.script.push("done", ["test/dialog_test.dart"])
+    env.poll()
+    env.gh.ci(env.code_pr().head_sha, "failure", log=_test_log("598.0"))
+    env.poll()
+    assert env.stage(n) == [L[Stage.BLOCKED]]
+
+
 def test_human_unblock_resets_attempts():
     env = Env(max_impl=1)
     n = env.to_verify()

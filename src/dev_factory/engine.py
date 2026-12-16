@@ -3,6 +3,7 @@
 Every rule here corresponds to a section of docs/issue-contract.md.
 """
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass, field
@@ -205,7 +206,7 @@ def effective_marker(snap: Snapshot, stage: Stage) -> StateMarker:
         return StateMarker(
             stage=stage, spec_pr=marker.spec_pr, code_pr=marker.code_pr,
             merge_sha=marker.merge_sha, candidate_posted=marker.candidate_posted,
-            fast_track=marker.fast_track,
+            fast_track=marker.fast_track, failures=marker.failures,
         )
     # An interrupted factory transition: the label never changed, so re-decide from it.
     return marker.evolve(stage=stage)
@@ -448,17 +449,71 @@ def _decide_verify(snap: Snapshot, marker: StateMarker, policy: PolicyConfig) ->
         detail = failure
         if snap.verification_log:
             detail += f"\n\nVerification output (tail):\n{snap.verification_log[-20_000:]}"
+        entry = {"sha": pr.head_sha, "attempt": marker.attempt,
+                 "fp": failure_fingerprint(failure, snap.verification_log),
+                 "summary": failure_summary(failure, snap.verification_log)}
+        earlier = [f for f in marker.failures if f.get("sha") != pr.head_sha]
+        marker = marker.evolve(failures=(*earlier, entry)[-MAX_FAILURES:], last_failure=detail)
+        # An agent attempt that ends in a failure this PR already had after another commit
+        # goes in circles (or changed nothing): more attempts would only repeat guesses. Not
+        # after a run that only merged the default branch (same attempt) or none (attempt 0).
+        seen = next((f for f in reversed(earlier) if entry["fp"] and f.get("fp") == entry["fp"]
+                     and f.get("attempt") != marker.attempt), None)
+        if seen and marker.attempt > 0:
+            return _block(stage, f"attempt {marker.attempt} failed exactly like commit "
+                                 f"{str(seen.get('sha'))[:12]} before it: comment a hint, then "
+                                 f"relabel to implement. {failure}", marker)
         if marker.attempt >= policy.max_implementation_attempts:
-            return _block(stage, f"checks failed and no attempts remain: {failure}",
-                          marker.evolve(last_failure=detail))
+            return _block(stage, f"checks failed and no attempts remain: {failure}", marker)
         return _move(stage, Stage.IMPLEMENT, f"checks failed: {failure}",
-                     marker.evolve(rework_base=pr.head_sha, last_failure=detail))
+                     marker.evolve(rework_base=pr.head_sha))
     started = snap.head_committed_at
     if started and snap.now - started > timedelta(minutes=policy.checks_timeout_minutes):
         what = f"missing {', '.join(checks.missing)}" if checks.missing else "still pending"
         return _block(stage, f"checks {what} after {policy.checks_timeout_minutes} minutes",
                       marker)
     return _wait(stage, f"waiting for checks on {pr.head_sha[:12]}")
+
+
+MAX_FAILURES = 4
+# Lines that say which test failed and how; the rest of a log excerpt varies between runs.
+# Flutter and jest test results, analyzer and compiler errors.
+_KEY_LINE = re.compile(r"\u274c|\u2715|\u25cf|\bFAIL\b|Expected:|Actual:|Which:|Error:|error:"
+                       r"|(error|warning|info) \u2022|error TS\d+|##\[error\]")
+_GENERIC = re.compile(r"##\[error\]Process completed with exit code")
+_VOLATILE = (
+    (re.compile(r"\b\d+(\.\d+)?\s?(ms|s|m)\b"), "<t>"),  # durations
+    (re.compile(r"\b[0-9a-f]{7,40}\b"), "<sha>"),
+    (re.compile(r"\b\d{6,}\b"), "<n>"),  # run and job ids
+)
+
+
+def _key_lines(log: str | None) -> list[str]:
+    lines = []
+    for line in (log or "").splitlines():
+        line = line.strip()
+        if _KEY_LINE.search(line) and not _GENERIC.search(line) and line not in lines:
+            lines.append(line)
+    return lines
+
+
+def failure_fingerprint(failure: str, log: str | None) -> str:
+    """Identifies a check failure across runs: which checks and tests failed, and how,
+    without timings or ids. Two attempts with the same fingerprint failed the same way.
+    Without recognizable lines the whole log counts, so unknown formats can only look
+    different; without a log it is empty: a bare "test: failure" proves nothing."""
+    if not log:
+        return ""
+    lines = _key_lines(log) or [log]
+    text = "\n".join([failure, *sorted(lines)])
+    for pattern, repl in _VOLATILE:
+        text = pattern.sub(repl, text)
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def failure_summary(failure: str, log: str | None, limit: int = 600) -> str:
+    """A few lines saying what failed, for the history of attempts."""
+    return "\n".join([failure, *_key_lines(log)[:8]])[:limit]
 
 
 def _decide_review(snap: Snapshot, marker: StateMarker, policy: PolicyConfig) -> Decision:
