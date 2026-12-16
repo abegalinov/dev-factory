@@ -33,7 +33,7 @@ from dev_factory.observer import Observer, verification_log_tag
 from dev_factory.prompts import implement_prompt, review_prompt, spec_prompt, triage_prompt
 from dev_factory.repo_config import BASELINE_PROTECTED
 from dev_factory.state_machine import Stage, classify_labels
-from dev_factory.workspace import Task, Workspace, violations
+from dev_factory.workspace import Task, Workspace, WorkspaceError, violations
 
 log = logging.getLogger(__name__)
 
@@ -357,6 +357,24 @@ class Executor:
         finally:
             self.workspace.cleanup(task)
 
+    def _attempts(self, marker: StateMarker) -> dict[str, object]:
+        """The PR's earlier check failures with each tested commit's diff, and the commit
+        that already failed like the latest one, if any (see implement_prompt)."""
+        attempts = []
+        for entry in marker.failures:
+            sha = str(entry.get("sha", ""))
+            try:
+                diff = self.workspace.commit_diff(sha)
+            except WorkspaceError:
+                diff = "(diff unavailable)"
+            attempts.append((sha, str(entry.get("summary", "")), diff))
+        repeated = None
+        if marker.failures and marker.failures[-1].get("fp"):
+            latest = marker.failures[-1]
+            repeated = next((str(e.get("sha")) for e in reversed(marker.failures[:-1])
+                             if e.get("fp") == latest["fp"]), None)
+        return {"attempts": tuple(attempts), "repeated": repeated}
+
     def run_implement(self, snap: Snapshot, decision: Decision, comment: Comment | None) -> str:
         number, issue = snap.issue.number, snap.issue
         branch = code_branch(number)
@@ -393,7 +411,8 @@ class Executor:
                                       triage=snap.triage_notes if marker.fast_track else (),
                                       write_spec=marker.fast_track and not task.merging,
                                       conflicts=task.conflicts,
-                                      base=self.project.default_branch)
+                                      base=self.project.default_branch,
+                                      **({} if task.merging else self._attempts(marker)))
             result = self.agent.run(prompt, cwd=task.agent_dir,
                                     allowed_tools=agent_cfg.implementation_allowed_tools,
                                     image=agent_cfg.image)
