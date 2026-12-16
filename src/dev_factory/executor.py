@@ -29,7 +29,13 @@ from dev_factory.engine import (
 from dev_factory.github_cli import GitHubCLI, GitHubCLIError
 from dev_factory.marker import StateMarker
 from dev_factory.models import Comment, PullRequest
-from dev_factory.observer import Observer, verification_log_tag
+from dev_factory.observer import (
+    APPROVE_PROTECTED,
+    Observer,
+    held_digest,
+    held_tag,
+    verification_log_tag,
+)
 from dev_factory.prompts import implement_prompt, review_prompt, spec_prompt, triage_prompt
 from dev_factory.repo_config import BASELINE_PROTECTED
 from dev_factory.state_machine import Stage, classify_labels
@@ -49,6 +55,9 @@ _DEMO_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,80}")
 class StaleSnapshot(RuntimeError):
     """Issue changed between observation and action; the next poll re-decides."""
 
+
+# A held protected change is posted in an issue comment (at most 65536 characters).
+MAX_HELD_PATCH = 50_000
 
 class Executor:
     def __init__(
@@ -82,6 +91,7 @@ class Executor:
             Action.RUN_REVIEW: self.run_review,
             Action.RUN_TRIAGE: self.run_triage,
             Action.ANNOUNCE_CANDIDATE: self.announce_candidate,
+            Action.APPLY_PROTECTED: self.apply_protected,
             Action.CLOSE: self.close,
         }.get(decision.action)
         if handler is None:
@@ -375,13 +385,9 @@ class Executor:
                              if e.get("fp") == latest["fp"]), None)
         return {"attempts": tuple(attempts), "repeated": repeated}
 
-    def run_implement(self, snap: Snapshot, decision: Decision, comment: Comment | None) -> str:
-        number, issue = snap.issue.number, snap.issue
-        branch = code_branch(number)
+    def _code_pr_texts(self, snap: Snapshot, marker: StateMarker) -> tuple[str, str]:
+        number = snap.issue.number
         spec = spec_path(self.project.spec_directory, number)
-        title = f"{issue.title} (#{number})"
-        marker = decision.marker
-        assert marker is not None
         approval = ("Merging requires human review; it does not deploy." if not marker.fast_track
                     else f"Small task: this PR also adds the spec `{spec}`. Merging approves "
                          "the spec and the code; it does not deploy.")
@@ -391,6 +397,15 @@ class Executor:
         if self.project.pr_body_template:
             body = (f"{_render(self.project.pr_body_template, issue=f'#{number}', spec=spec)}"
                     f"\n\n---\nRefs #{number}. Opened by {SIGNATURE}. {approval}")
+        return f"{snap.issue.title} (#{number})", body
+
+    def run_implement(self, snap: Snapshot, decision: Decision, comment: Comment | None) -> str:
+        number, issue = snap.issue.number, snap.issue
+        branch = code_branch(number)
+        spec = spec_path(self.project.spec_directory, number)
+        marker = decision.marker
+        assert marker is not None
+        title, body = self._code_pr_texts(snap, marker)
         self._fresh_check(snap)
         if snap.code_pr is None and self._recover_pushed_branch(branch, title, body):
             return "recovered code PR"
@@ -437,36 +452,115 @@ class Executor:
                     last_failure=f"small task: the agent did not write the spec {spec}"),
                     "implementation attempt wrote no spec")
                 return "implementation attempt wrote no spec"
-            protected = (*BASELINE_PROTECTED, *agent_cfg.protected_paths,
-                         f"{self.project.spec_directory}/**")
-            bad = violations([c for c in changed if not (marker.fast_track and c == spec)],
-                             protected)
-            if bad:
+            own = [c for c in changed if not (marker.fast_track and c == spec)]
+            bad = violations(own, self._never_agent_paths())
+            held_paths = [p for p in violations(own, agent_cfg.protected_paths) if p not in bad]
+            if bad or (held_paths and task.merging):
+                bad = bad or held_paths
                 return self._block_now(snap, Stage.IMPLEMENT, marker, comment,
                                        f"agent changed protected paths: {', '.join(bad[:10])}")
-            leaked = self._leaks(task, changed)
+            held = ""
+            if held_paths:
+                # The project's own protected paths: hold the change for a maintainer.
+                held = self.workspace.hold_back(task, held_paths)
+                if "GIT binary patch" in held or "~~~~" in held or len(held) > MAX_HELD_PATCH:
+                    return self._block_now(snap, Stage.IMPLEMENT, marker, comment,
+                                           f"agent changed protected paths: "
+                                           f"{', '.join(held_paths[:10])} (binary or too large "
+                                           "to hold for approval)")
+                changed = [c for c in changed if c not in held_paths]
+            leaked = self._leaks(task, changed) + [
+                p for p in held_paths if any(s and s in held for s in self.agent.secrets())]
             if leaked:
                 return self._block_now(snap, Stage.IMPLEMENT, marker, comment,
                                        "the agent's credential appears in "
                                        f"{', '.join(leaked[:10])}; nothing was pushed")
-            if not changed and not task.merging:
+            if not changed and not task.merging and not held:
                 self.write_marker(number, comment,
                                   marker.evolve(last_failure=_no_changes(result)),
                                   "implementation attempt produced no changes")
                 return "implementation attempt produced no changes"
-            fallback = (f"Merge {self.project.default_branch} into {branch} and resolve "
-                        "conflicts" if task.merging else f"Implement #{number}: {issue.title}")
-            self.workspace.commit_and_push(task, commit_message(
-                result, fallback, number, marker.attempt, self.project.config_sha))
-            summary = f"### Agent summary\n{result.summary}"
-            if "{{summary}}" in self.project.pr_body_template:
-                body, summary = body.replace("{{summary}}", result.summary), ""
-            pr = snap.code_pr if snap.code_pr and snap.code_pr.is_open else self.gh.create_pull(
-                self.repo, head=branch, base=self.project.default_branch, title=title,
-                body=f"{body}\n\n{summary}".strip())
-            self.write_marker(number, comment, marker.evolve(code_pr=pr.number),
+            pr = snap.code_pr if snap.code_pr and snap.code_pr.is_open else None
+            if changed or task.merging:
+                fallback = (f"Merge {self.project.default_branch} into {branch} and resolve "
+                            "conflicts" if task.merging
+                            else f"Implement #{number}: {issue.title}")
+                self.workspace.commit_and_push(task, commit_message(
+                    result, fallback, number, marker.attempt, self.project.config_sha))
+                summary = f"### Agent summary\n{result.summary}"
+                if "{{summary}}" in self.project.pr_body_template:
+                    body, summary = body.replace("{{summary}}", result.summary), ""
+                pr = pr or self.gh.create_pull(
+                    self.repo, head=branch, base=self.project.default_branch, title=title,
+                    body=f"{body}\n\n{summary}".strip())
+            if pr is not None:
+                marker = marker.evolve(code_pr=pr.number)
+            if held:
+                return self._hold(number, comment, marker, held, held_paths, pr)
+            assert pr is not None
+            self.write_marker(number, comment, marker,
                               f"implementation pushed to PR #{pr.number}")
             return f"implementation pushed to PR #{pr.number}"
+        finally:
+            self.workspace.cleanup(task)
+
+    def _never_agent_paths(self) -> tuple[str, ...]:
+        """Paths no agent change may touch, even with approval: CI, the factory's own
+        configuration, and the approved specs."""
+        return (*BASELINE_PROTECTED, f"{self.project.spec_directory}/**")
+
+    def _hold(self, number: int, comment: Comment | None, marker: StateMarker, patch: str,
+              paths: list[str], pr: PullRequest | None) -> str:
+        """Post the held protected change on the issue and wait for a maintainer."""
+        patch = patch.rstrip("\n") + "\n"
+        digest = held_digest(patch)
+        files = ", ".join(f"`{p}`" for p in paths)
+        pushed = (f"The rest of the implementation is on PR #{pr.number}. " if pr else "")
+        self.gh.create_comment(self.repo, number, (
+            f"{held_tag(digest)}\n**{SIGNATURE}:** the implementation also changes protected "
+            f"paths: {files}. {pushed}The factory has not pushed this part:\n\n"
+            f"- To let it push exactly this diff, comment `{APPROVE_PROTECTED}` on this "
+            "issue.\n- To refuse, comment what to do instead and relabel the issue to "
+            f"`{self.project.labels[Stage.IMPLEMENT]}`.\n\n~~~~diff\n{patch}~~~~"))
+        note = f"protected change to {', '.join(paths[:5])} held for approval"
+        self.write_marker(number, comment, marker.evolve(held_patch=digest), note)
+        return note
+
+    def apply_protected(self, snap: Snapshot, decision: Decision,
+                        comment: Comment | None) -> str:
+        """Push the held protected change a maintainer approved, exactly as posted."""
+        number, marker, patch = snap.issue.number, decision.marker, snap.held_patch
+        assert marker is not None and patch is not None and self.project.agent is not None
+        self._fresh_check(snap)
+        branch = code_branch(number)
+        task = self.workspace.prepare(branch, self.project.default_branch)
+        try:
+            try:
+                paths = self.workspace.apply_patch(task, patch)
+            except WorkspaceError as exc:
+                return self._block_now(snap, Stage.IMPLEMENT, marker, comment,
+                                       f"the approved protected change no longer applies: {exc}")
+            outside = [p for p in paths if p in violations(paths, self._never_agent_paths())
+                       or p not in violations(paths, self.project.agent.protected_paths)]
+            if outside or not paths:
+                return self._block_now(snap, Stage.IMPLEMENT, marker, comment,
+                                       "the approved protected change touches other paths: "
+                                       f"{', '.join(outside[:10]) or 'none'}")
+            who = snap.held_approved_by
+            trailers = f"Refs: #{number}"
+            if self.project.config_sha:
+                trailers += f"\nDev-Factory-Config: {self.project.config_sha[:12]}"
+            self.workspace.commit_and_push(task, f"Apply the protected change approved by "
+                                                 f"{who}\n\n{', '.join(paths)}\n\n{trailers}")
+            pr = snap.code_pr if snap.code_pr and snap.code_pr.is_open else None
+            if pr is None:
+                title, body = self._code_pr_texts(snap, marker)
+                pr = self.gh.create_pull(self.repo, head=branch,
+                                         base=self.project.default_branch, title=title, body=body)
+            note = f"pushed the protected change approved by {who} to PR #{pr.number}"
+            self.write_marker(number, comment,
+                              marker.evolve(held_patch=None, code_pr=pr.number), note)
+            return note
         finally:
             self.workspace.cleanup(task)
 

@@ -1,5 +1,6 @@
 """End-to-end polls against an in-memory GitHub: lifecycle, crashes, duplicates, abuse."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -47,7 +48,7 @@ class Env:
                  max_impl: int = 3, labels: bool = True, container_verify: bool = False,
                  review: bool = False, triage: bool = False, demo: bool = False,
                  review_rounds: int = 1, fast_track: bool = False,
-                 state: Path | None = None):
+                 state: Path | None = None, protected: tuple[str, ...] = ()):
         self.state = state
         self.clock = Clock()
         self.gh = FakeGitHub(self.clock, labels=labels)
@@ -74,7 +75,8 @@ class Env:
                               review_prompt=PROMPTS / "review.md" if review else None,
                               triage=triage,
                               triage_prompt=PROMPTS / "triage.md" if triage else None,
-                              fast_track=fast_track),
+                              fast_track=fast_track,
+                              protected_paths=(".github/**", *protected)),
             verification=VerificationConfig(
                 mode="container", image="verify:test",
                 commands=("npm ci", "npm test"),
@@ -391,6 +393,87 @@ def test_spec_agent_touching_other_files_blocks(env: Env):
     env.poll()
     assert env.stage(n) == [L[Stage.BLOCKED]]
     assert env.gh.count("push") == 0
+
+
+def _held(env: Env, n: int) -> list[str]:
+    return [c.body for c in env.gh.factory_comments(n) if "dev-factory:protected" in c.body]
+
+
+def test_project_protected_change_is_held_until_a_maintainer_approves():
+    env = Env(protected=("ios/**",))
+    n = env.to_implement()
+    env.script.push("done", ["src/app.py", "ios/Runner.entitlements"])
+    env.poll()
+    # The rest is pushed; the protected part is posted on the issue, not pushed.
+    pr = env.code_pr()
+    assert env.stage(n) == [L[Stage.IMPLEMENT]]
+    assert env.gh.files["factory/impl/1"] >= {"src/app.py"}
+    assert "ios/Runner.entitlements" not in env.gh.files["factory/impl/1"]
+    [held] = _held(env, n)
+    assert "`ios/Runner.entitlements`" in held and f"PR #{pr.number}" in held
+    assert "+++ b/ios/Runner.entitlements" in held
+    assert env.marker(n).held_patch
+
+    env.gh.human_comment(n, "/apply-protected", author=OUTSIDER)  # no write access
+    env.poll()
+    assert env.stage(n) == [L[Stage.IMPLEMENT]] and env.ws.applied == []
+
+    env.gh.human_comment(n, "/apply-protected")
+    env.poll()
+    assert len(env.ws.applied) == 1 and "ios/Runner.entitlements" in env.ws.applied[0]
+    assert "approved by maintainer" in env.ws.messages[-1]
+    assert "ios/Runner.entitlements" in env.gh.files["factory/impl/1"]
+    assert env.marker(n).held_patch is None
+    assert env.gh.count("create_pull") == 2  # spec PR + the one code PR
+
+    env.poll()
+    assert env.stage(n) == [L[Stage.VERIFY]]
+
+
+def test_only_a_protected_change_opens_the_pr_once_approved():
+    env = Env(protected=("ios/**",))
+    n = env.to_implement()
+    env.script.push("done", ["ios/Runner.entitlements"])
+    env.poll()
+    assert env.code_pr() is None and env.stage(n) == [L[Stage.IMPLEMENT]]
+    assert "rest of the implementation" not in _held(env, n)[0]
+
+    env.gh.human_comment(n, "/apply-protected")
+    env.poll()
+    assert env.code_pr() is not None
+    env.poll()
+    assert env.stage(n) == [L[Stage.VERIFY]]
+
+
+def test_edited_held_change_or_one_that_no_longer_applies_blocks():
+    env = Env(protected=("ios/**",))
+    n = env.to_implement()
+    env.script.push("done", ["src/app.py", "ios/Runner.entitlements"])
+    env.poll()
+    env.ws.patch_conflicts = True
+    env.gh.human_comment(n, "/apply-protected")
+    env.poll()
+    assert env.stage(n) == [L[Stage.BLOCKED]]
+
+    env = Env(protected=("ios/**",))
+    n = env.to_implement()
+    env.script.push("done", ["src/app.py", "ios/Runner.entitlements"])
+    env.poll()
+    held = next(c for c in env.gh.comments[n] if "dev-factory:protected" in c.body)
+    env.gh.comments[n][env.gh.comments[n].index(held)] = replace(
+        held, body=held.body.replace("+new", "+evil"))
+    env.gh.human_comment(n, "/apply-protected")
+    env.poll()
+    assert env.stage(n) == [L[Stage.BLOCKED]] and env.ws.applied == []
+
+
+def test_held_change_with_the_agents_credential_is_not_posted():
+    env = Env(protected=("ios/**",))
+    n = env.to_implement()
+    env.ws.leaky.add("ios/Runner.entitlements")
+    env.script.push("done", ["src/app.py", "ios/Runner.entitlements"])
+    env.poll()
+    assert env.stage(n) == [L[Stage.BLOCKED]] and _held(env, n) == []
 
 
 def test_implementation_touching_protected_paths_blocks(env: Env):

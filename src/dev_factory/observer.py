@@ -1,5 +1,6 @@
 """Builds a Snapshot of one issue from live GitHub state."""
 
+import hashlib
 import logging
 import re
 from collections.abc import Callable
@@ -97,6 +98,9 @@ class Observer:
             "review_enabled": bool(self.project.agent and self.project.agent.review),
             "triage_enabled": bool(self.project.agent and self.project.agent.triage),
         }
+        if stage is Stage.IMPLEMENT and marker and marker.held_patch:
+            fields.update(held_change(comments, marker.held_patch, self.factory_login,
+                                      authorized_comments))
         if stage is Stage.SPEC or (stage is Stage.IMPLEMENT and marker and marker.fast_track):
             fields["triage_notes"] = tuple(
                 c for c in comments if c.author == self.factory_login and TRIAGE_TAG in c.body)
@@ -188,6 +192,35 @@ class Observer:
             if comment.author == self.factory_login and tag in comment.body:
                 return comment.body.split("~~~~text\n", 1)[-1].rsplit("\n~~~~", 1)[0]
         return None
+
+
+APPROVE_PROTECTED = "/apply-protected"
+
+
+def held_tag(digest: str) -> str:
+    return f"<!-- dev-factory:protected {digest} -->"
+
+
+def held_digest(patch: str) -> str:
+    return hashlib.sha256(patch.encode()).hexdigest()
+
+
+def held_change(
+    comments: list[Comment], digest: str, factory_login: str,
+    authorized: tuple[Comment, ...],
+) -> dict[str, object]:
+    """The held protected change posted on the issue, only if it still matches the marker's
+    digest (a comment edited since is not trusted), and who approved it afterwards."""
+    posted = next((c for c in comments if c.author == factory_login
+                   and held_tag(digest) in c.body), None)
+    if posted is None or "~~~~diff\n" not in posted.body:
+        return {}
+    patch = posted.body.split("~~~~diff\n", 1)[1].rsplit("~~~~", 1)[0]
+    if held_digest(patch) != digest:
+        return {}
+    approval = next((c for c in authorized if c.created_at > posted.created_at
+                     and c.body.strip().startswith(APPROVE_PROTECTED)), None)
+    return {"held_patch": patch, "held_approved_by": approval.author if approval else None}
 
 
 def verification_log_tag(sha: str) -> str:

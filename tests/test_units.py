@@ -274,6 +274,27 @@ def test_workspace_round_trip(tmp_path, remote):
     assert diff.startswith("spec\n") and "+spec" in diff and "-hello" in diff
 
 
+def test_workspace_holds_back_a_protected_change_and_applies_it_later(tmp_path, remote):
+    ws = Workspace(tmp_path / "hb", "acme/app", author_name="bot", author_email="b@b",
+                   remote_url=str(remote))
+    task = ws.prepare("factory/impl/2", "main")
+    (task.agent_dir / "README.md").write_text("hello\nmore\n")
+    (task.agent_dir / "ios").mkdir()
+    (task.agent_dir / "ios" / "neü [1].txt").write_text("entitlement\n")
+    (task.agent_dir / "app.py").write_text("print(1)\n")
+    assert sorted(ws.collect(task)) == ["README.md", "app.py", "ios/neü [1].txt"]
+    patch = ws.hold_back(task, ["README.md", "ios/neü [1].txt"])
+    assert "+more" in patch and "+entitlement" in patch
+    sha = ws.commit_and_push(task, "the rest")
+    ws.cleanup(task)
+    assert "ios/neü [1].txt" not in ws.commit_diff(sha) and "app.py" in ws.commit_diff(sha)
+
+    again = ws.prepare("factory/impl/2", "main")  # later: a maintainer approved
+    assert sorted(ws.apply_patch(again, patch)) == ["README.md", "ios/neü [1].txt"]
+    ws.commit_and_push(again, "approved")
+    assert (again.worktree / "ios" / "neü [1].txt").read_text() == "entitlement\n"
+
+
 def test_workspace_merges_the_base_and_reports_only_the_agents_changes(tmp_path, remote):
     ws = Workspace(tmp_path / "mg", "acme/app", author_name="bot", author_email="b@b",
                    remote_url=str(remote))

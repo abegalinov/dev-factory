@@ -139,7 +139,9 @@ def _components(value: Any, where: str) -> tuple[Component, ...]:
     return tuple(result)
 
 
-def _instructions(notes: str, components: tuple[Component, ...]) -> str:
+def _instructions(
+    notes: str, components: tuple[Component, ...], protected: tuple[str, ...] = (),
+) -> str:
     parts = [notes] if notes else []
     if components:
         lines = ["Components of this repository:"]
@@ -147,7 +149,24 @@ def _instructions(notes: str, components: tuple[Component, ...]) -> str:
             lines.append(f"- {c.name} ({', '.join(c.paths)})")
             lines += [f"  {line}" for line in c.instructions.splitlines()]
         parts.append("\n".join(lines))
+    parts.append(_protected_note(protected))
     return "\n\n".join(parts)
+
+
+def _protected_note(protected: tuple[str, ...]) -> str:
+    """Tells every agent (triage, spec, implementation, review) which paths are human-owned,
+    so a spec says up front when the task needs a maintainer-approved change there."""
+    never = ", ".join(f"`{p}`" for p in BASELINE_PROTECTED)
+    note = (f"Protected paths. No agent change to {never} is ever accepted: a task needing "
+            "one is for a human.")
+    if protected:
+        approved = ", ".join(f"`{p}`" for p in protected)
+        note += (f" Changes to {approved} are held back from the PR and pushed only after a "
+                 "maintainer approves the exact diff. Change them only where the task cannot "
+                 "work otherwise, minimally. A spec that needs such a change lists it under "
+                 "\"Maintainer approval needed\" with the exact edit; a spec review flags one "
+                 "that is needed but not listed there.")
+    return note
 
 
 def _agent(
@@ -175,7 +194,8 @@ def _agent(
         implementation_prompt=prompts / "implement.md",
         protected_paths=tuple(dict.fromkeys((*BASELINE_PROTECTED, *extra))),
         image=entry.agent_image,
-        instructions=_instructions(_text(files, INSTRUCTIONS_FILE, where), components),
+        instructions=_instructions(_text(files, INSTRUCTIONS_FILE, where), components,
+                                   tuple(p for p in extra if p not in BASELINE_PROTECTED)),
         review=review,
         review_prompt=prompts / "review.md" if review else None,
         triage=triage,

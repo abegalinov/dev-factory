@@ -6,6 +6,7 @@ Nth call of a method, so tests can kill the orchestrator between any two side ef
 """
 
 import itertools
+import re
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -28,7 +29,7 @@ from dev_factory.models import (
     User,
 )
 from dev_factory.state_machine import DEFAULT_LABELS
-from dev_factory.workspace import Task
+from dev_factory.workspace import Task, WorkspaceError
 
 FACTORY = "factory-bot"
 MAINTAINER = "maintainer"
@@ -489,6 +490,9 @@ class FakeWorkspace:
         self.unresolved_paths: list[str] = []
         self.merges: list[str] = []
         self.diffs: dict[str, str] = {}  # sha -> what commit_diff returns
+        self.applied: list[str] = []  # patches applied with apply_patch
+        self.patch_conflicts = False
+        self.leaky_text = SECRET
 
     def prepare(self, branch: str, base_branch: str, *, merge_base: bool = False) -> Task:
         self.prepared.append(branch)
@@ -500,6 +504,18 @@ class FakeWorkspace:
 
     def unresolved(self, task: Task) -> list[str]:
         return [p for p in self.unresolved_paths if p in task.conflicts]
+
+    def hold_back(self, task: Task, paths: list[str]) -> str:
+        self._last_paths = [p for p in self._last_paths if p not in paths]
+        return "".join(f"diff --git a/{p} b/{p}\n--- a/{p}\n+++ b/{p}\n@@ -1 +1 @@\n-old\n"
+                       f"+{self.leaky_text if p in self.leaky else 'new'}\n" for p in paths)
+
+    def apply_patch(self, task: Task, patch: str) -> list[str]:
+        if self.patch_conflicts:
+            raise WorkspaceError("patch does not apply")
+        self.applied.append(patch)
+        self._last_paths = re.findall(r"^diff --git a/(\S+) ", patch, re.MULTILINE)
+        return self._last_paths
 
     def commit_diff(self, sha: str, limit: int = 4000) -> str:
         return self.diffs.get(sha, f"(no diff recorded for {sha})")

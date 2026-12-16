@@ -47,6 +47,10 @@ Baseline protected paths, always enforced: `.github/**`, `.dev-factory/**`, and 
 directory (for implementation runs). An agent change to them blocks the issue. Changes to
 `.dev-factory/` therefore reach the factory only through a human-merged PR.
 
+A repository's own `agent.protected_paths` are held for approval instead: the factory pushes
+the rest of the implementation and posts the protected diff on the issue. A maintainer's
+`/apply-protected` comment pushes exactly that diff (see the issue contract, `implement`).
+
 ## Repository layout
 
 ```
