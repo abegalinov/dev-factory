@@ -252,11 +252,13 @@ branch, but after it was implemented, which is cheap for a small task.
 - **Protected paths.** Every agent (triage, spec, implementation, review) is told which paths
   are protected, so a spec that needs a protected change lists it under "Maintainer approval
   needed" before it is approved.
-  - **Never by an agent:** the baseline `.github/**` and `.dev-factory/**`, and the spec
-    directory. Any change to them → `blocked`. CI definitions can expose secrets, and the
-    factory config must change only through human PRs.
+  - **Never by an agent:** the baseline `.github/**` and `.dev-factory/**`, and the issue's
+    own approved spec. Any change to them → `blocked`. CI definitions can expose secrets, the
+    factory config must change only through human PRs, and the spec is what the work is
+    judged against.
   - **With approval:** the repository's own `agent.protected_paths` (signing, deployment,
-    infrastructure). The run pushes everything else and holds that part back. It posts the
+    infrastructure), and other issues' specs in the spec directory (a later issue may
+    correct an earlier decision, e.g. "#208 wrong implementation"). The run pushes everything else and holds that part back. It posts the
     exact diff on the issue, tagged `<!-- dev-factory:protected <sha256> -->`, and the
     marker's `held_patch` records the digest. The issue stays in `implement` and waits.
     - A maintainer comments `/apply-protected` on the issue. The factory then applies

@@ -108,9 +108,9 @@ a reboot or a duplicate run is harmless: the next run looks again and carries on
 6. **`implement`:**
    - Claude implements against the approved spec in a fresh copy of the default branch, or of
      the existing code branch when reworking.
-   - Changes to `.github/**`, `.dev-factory/**` or the spec directory block the issue. Changes
-     to the repository's own protected paths are held back and posted on the issue; a
-     maintainer's `/apply-protected` pushes exactly that diff.
+   - Changes to `.github/**`, `.dev-factory/**` or the issue's own spec block the issue.
+     Changes to the repository's own protected paths and to other issues' specs are held
+     back and posted on the issue; a maintainer's `/apply-protected` pushes exactly that diff.
    - The orchestrator pushes `factory/impl/<n>` and opens the code PR. The issue moves to `verify`.
 7. **`verify`:**
    - The orchestrator reads CI results for the PR's exact head commit. It never runs PR code itself.

@@ -454,8 +454,8 @@ class Executor:
                     "implementation attempt wrote no spec")
                 return "implementation attempt wrote no spec"
             own = [c for c in changed if not (marker.fast_track and c == spec)]
-            bad = violations(own, self._never_agent_paths())
-            held_paths = [p for p in violations(own, agent_cfg.protected_paths) if p not in bad]
+            bad = violations(own, self._never_agent_paths(number))
+            held_paths = [p for p in violations(own, self._approvable_paths()) if p not in bad]
             if bad or (held_paths and task.merging):
                 bad = bad or held_paths
                 return self._block_now(snap, Stage.IMPLEMENT, marker, comment,
@@ -505,10 +505,17 @@ class Executor:
         finally:
             self.workspace.cleanup(task)
 
-    def _never_agent_paths(self) -> tuple[str, ...]:
+    def _never_agent_paths(self, number: int) -> tuple[str, ...]:
         """Paths no agent change may touch, even with approval: CI, the factory's own
-        configuration, and the approved specs."""
-        return (*BASELINE_PROTECTED, f"{self.project.spec_directory}/**")
+        configuration, and the issue's own approved spec."""
+        return (*BASELINE_PROTECTED, spec_path(self.project.spec_directory, number))
+
+    def _approvable_paths(self) -> tuple[str, ...]:
+        """Paths an agent change reaches only with a maintainer's approval of the exact diff:
+        the project's protected paths, and other issues' specs (records of earlier
+        decisions that a later issue may need to correct)."""
+        assert self.project.agent is not None
+        return (*self.project.agent.protected_paths, f"{self.project.spec_directory}/**")
 
     def _hold(self, number: int, comment: Comment | None, marker: StateMarker, patch: str,
               paths: list[str], pr: PullRequest | None) -> str:
@@ -541,8 +548,8 @@ class Executor:
             except WorkspaceError as exc:
                 return self._block_now(snap, Stage.IMPLEMENT, marker, comment,
                                        f"the approved protected change no longer applies: {exc}")
-            outside = [p for p in paths if p in violations(paths, self._never_agent_paths())
-                       or p not in violations(paths, self.project.agent.protected_paths)]
+            outside = [p for p in paths if p in violations(paths, self._never_agent_paths(number))
+                       or p not in violations(paths, self._approvable_paths())]
             if outside or not paths:
                 return self._block_now(snap, Stage.IMPLEMENT, marker, comment,
                                        "the approved protected change touches other paths: "

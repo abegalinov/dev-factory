@@ -476,6 +476,25 @@ def test_held_change_with_the_agents_credential_is_not_posted():
     assert env.stage(n) == [L[Stage.BLOCKED]] and _held(env, n) == []
 
 
+def test_implementation_holds_other_specs_but_never_changes_its_own():
+    env = Env()
+    n = env.to_implement()
+    env.script.push("done", ["src/app.py", "specs/features/issue-208.md"])
+    env.poll()
+    assert env.stage(n) == [L[Stage.IMPLEMENT]]
+    assert "`specs/features/issue-208.md`" in _held(env, n)[0]
+    env.gh.human_comment(n, "/apply-protected")
+    env.poll()
+    assert "specs/features/issue-208.md" in env.gh.files["factory/impl/1"]
+
+    env = Env()
+    n = env.to_implement()
+    env.script.push("done", ["src/app.py", SPEC])
+    env.poll()
+    assert env.stage(n) == [L[Stage.BLOCKED]] and _held(env, n) == []
+    assert SPEC in env.marker(n).last_failure
+
+
 def test_implementation_touching_protected_paths_blocks(env: Env):
     n = env.to_implement()
     env.script.push("done", ["src/app.py", ".github/workflows/ci.yml"])
@@ -1338,15 +1357,17 @@ def test_a_small_task_must_write_its_spec():
     assert "did not write the spec" in env.marker(n).last_failure
 
 
-def test_a_small_task_still_cannot_touch_other_specs():
+def test_a_small_task_changes_other_specs_only_with_approval():
     env = Env(triage=True, fast_track=True)
     n = env.start()
     env.script.triage(size="small")
     env.poll()
     env.script.push("done", [SPEC, "specs/features/issue-9.md"])
     env.poll()
-    assert env.stage(n) == [L[Stage.BLOCKED]]
-    assert "specs/features/issue-9.md" in env.marker(n).last_failure
+    assert env.stage(n) == [L[Stage.IMPLEMENT]]
+    assert SPEC in env.gh.files["factory/impl/1"]
+    assert "specs/features/issue-9.md" not in env.gh.files["factory/impl/1"]
+    assert "`specs/features/issue-9.md`" in _held(env, n)[0]
 
 
 def test_without_fast_track_a_small_task_gets_a_spec_pr():

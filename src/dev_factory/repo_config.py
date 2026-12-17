@@ -78,8 +78,9 @@ def build_project(
     except (ValueError, AttributeError) as exc:
         raise ConfigError(f"{where}: labels: {exc}") from exc
     spec = _section(raw, "specification", {"directory"}, where)
+    spec_directory = str(spec.get("directory", "specs/features")).strip("/")
     components = _components(raw.get("components"), where)
-    agent = _agent(entry, raw, files, components, factory, where)
+    agent = _agent(entry, raw, files, components, factory, spec_directory, where)
     verification = _verification(entry, raw, where)
     release = _release(raw, where)
     policy = _policy(raw, factory.policy, where)
@@ -90,7 +91,7 @@ def build_project(
         default_branch=default_branch,
         enabled=entry.enabled,
         labels=labels,
-        spec_directory=str(spec.get("directory", "specs/features")).strip("/"),
+        spec_directory=spec_directory,
         agent=agent,
         verification=verification,
         release=release,
@@ -141,6 +142,7 @@ def _components(value: Any, where: str) -> tuple[Component, ...]:
 
 def _instructions(
     notes: str, components: tuple[Component, ...], protected: tuple[str, ...] = (),
+    spec_directory: str = "specs/features",
 ) -> str:
     parts = [notes] if notes else []
     if components:
@@ -149,29 +151,30 @@ def _instructions(
             lines.append(f"- {c.name} ({', '.join(c.paths)})")
             lines += [f"  {line}" for line in c.instructions.splitlines()]
         parts.append("\n".join(lines))
-    parts.append(_protected_note(protected))
+    parts.append(_protected_note(protected, spec_directory))
     return "\n\n".join(parts)
 
 
-def _protected_note(protected: tuple[str, ...]) -> str:
+def _protected_note(protected: tuple[str, ...], spec_directory: str) -> str:
     """Tells every agent (triage, spec, implementation, review) which paths are human-owned,
     so a spec says up front when the task needs a maintainer-approved change there."""
     never = ", ".join(f"`{p}`" for p in BASELINE_PROTECTED)
-    note = (f"Protected paths. No agent change to {never} is ever accepted: a task needing "
-            "one is for a human.")
-    if protected:
-        approved = ", ".join(f"`{p}`" for p in protected)
-        note += (f" Changes to {approved} are held back from the PR and pushed only after a "
-                 "maintainer approves the exact diff. Change them only where the task cannot "
-                 "work otherwise, minimally. A spec that needs such a change lists it under "
-                 "\"Maintainer approval needed\" with the exact edit; a spec review flags one "
-                 "that is needed but not listed there.")
-    return note
+    approved = ", ".join(f"`{p}`" for p in (*protected, f"{spec_directory}/**"))
+    return (f"Protected paths. No agent change to {never}, or to the approved spec of the "
+            "issue being implemented, is ever accepted: a task needing one is for a human. "
+            f"Apart from the spec a spec agent writes, changes to {approved} are held back "
+            "from the PR and pushed only after a maintainer approves the exact diff; other "
+            "issues' specs record earlier decisions and are rarely worth changing. Change "
+            "these paths only where the task cannot work otherwise, minimally. A spec that "
+            "needs such a change lists it under \"Maintainer approval needed\" with the exact "
+            "edit; a spec review flags one that is needed but not listed there, and one that "
+            "needs a change no agent may make.")
 
 
 def _agent(
     entry: ProjectEntry, raw: dict[str, Any], files: Mapping[str, str | None],
-    components: tuple[Component, ...], factory: FactoryConfig, where: str,
+    components: tuple[Component, ...], factory: FactoryConfig, spec_directory: str,
+    where: str,
 ) -> AgentConfig:
     agent = _section(raw, "agent", _REPO_AGENT_KEYS, where)
     review = agent.get("review", False)
@@ -195,7 +198,8 @@ def _agent(
         protected_paths=tuple(dict.fromkeys((*BASELINE_PROTECTED, *extra))),
         image=entry.agent_image,
         instructions=_instructions(_text(files, INSTRUCTIONS_FILE, where), components,
-                                   tuple(p for p in extra if p not in BASELINE_PROTECTED)),
+                                   tuple(p for p in extra if p not in BASELINE_PROTECTED),
+                                   spec_directory),
         review=review,
         review_prompt=prompts / "review.md" if review else None,
         triage=triage,
