@@ -197,13 +197,15 @@ def test_instructions_combine_notes_and_components():
                     "    instructions: Run pytest.\n", **{"instructions.md": "Monorepo."})
     assert project.agent.instructions.startswith(
         "Monorepo.\n\nComponents of this repository:\n- api (api/**)\n  Run pytest.\n\n"
-        "Protected paths. No agent change to `.github/**`, `.dev-factory/**` is ever accepted")
-    assert "held back" not in project.agent.instructions  # no project paths to approve
+        "Protected paths. No agent change to `.github/**`, `.dev-factory/**`, or to the "
+        "approved spec of the issue being implemented, is ever accepted")
+    # Other issues' specs can always be changed with approval.
+    assert "changes to `specs/features/**` are held back" in project.agent.instructions
 
 
 def test_instructions_name_the_approvable_protected_paths():
     project = _repo("version: 1\nagent:\n  protected_paths: [ios/**]\n")
-    assert "Changes to `ios/**` are held back" in project.agent.instructions
+    assert "changes to `ios/**`, `specs/features/**` are held back" in project.agent.instructions
     assert "Maintainer approval needed" in project.agent.instructions
 
 
