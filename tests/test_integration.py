@@ -479,13 +479,13 @@ def test_held_change_with_the_agents_credential_is_not_posted():
 def test_implementation_holds_other_specs_but_never_changes_its_own():
     env = Env()
     n = env.to_implement()
-    env.script.push("done", ["src/app.py", "specs/features/issue-208.md"])
+    env.script.push("done", ["src/app.py", "specs/features/issue-7.md"])
     env.poll()
     assert env.stage(n) == [L[Stage.IMPLEMENT]]
-    assert "`specs/features/issue-208.md`" in _held(env, n)[0]
+    assert "`specs/features/issue-7.md`" in _held(env, n)[0]
     env.gh.human_comment(n, "/apply-protected")
     env.poll()
-    assert "specs/features/issue-208.md" in env.gh.files["factory/impl/1"]
+    assert "specs/features/issue-7.md" in env.gh.files["factory/impl/1"]
 
     env = Env()
     n = env.to_implement()
@@ -495,11 +495,23 @@ def test_implementation_holds_other_specs_but_never_changes_its_own():
     assert SPEC in env.marker(n).last_failure
 
 
-def test_implementation_touching_protected_paths_blocks(env: Env):
+def test_ci_changes_are_held_but_factory_config_changes_block():
+    env = Env()
     n = env.to_implement()
-    env.script.push("done", ["src/app.py", ".github/workflows/ci.yml"])
+    env.script.push("done", ["src/app.py", ".github/workflows/ios.yml"])
     env.poll()
-    assert env.stage(n) == [L[Stage.BLOCKED]]
+    assert env.stage(n) == [L[Stage.IMPLEMENT]]
+    assert ".github/workflows/ios.yml" not in env.gh.files["factory/impl/1"]
+    assert "`.github/workflows/ios.yml`" in _held(env, n)[0]
+    env.gh.human_comment(n, "/apply-protected")
+    env.poll()
+    assert ".github/workflows/ios.yml" in env.gh.files["factory/impl/1"]
+
+    env = Env()
+    n = env.to_implement()
+    env.script.push("done", ["src/app.py", ".github/workflows/ci.yml", ".dev-factory/config.yaml"])
+    env.poll()
+    assert env.stage(n) == [L[Stage.BLOCKED]] and _held(env, n) == []
     assert env.gh.count("push") == 1  # only the spec
 
 

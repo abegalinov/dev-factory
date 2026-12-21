@@ -40,8 +40,10 @@ FILES = (CONFIG_FILE, INSTRUCTIONS_FILE, SPEC_TEMPLATE, REVIEW_CHECKLIST, PR_BOD
 DEPLOY_RUNTIMES = ("swarm",)
 
 # Always protected from agents, whatever the repository configures. CI definitions can
-# expose secrets, and the factory's own configuration must change only through human PRs.
+# expose secrets, so an agent's change to them is pushed only after a maintainer approves the
+# exact diff; the factory's own configuration (its gates) changes only through human PRs.
 BASELINE_PROTECTED = (".github/**", f"{CONFIG_DIR}/**")
+NEVER_AGENT = (f"{CONFIG_DIR}/**",)
 _MAX_TEXT = 20_000  # per file: these texts go into every prompt
 
 _REPO_KEYS = {"version", "specification", "labels", "agent", "components", "verification",
@@ -158,8 +160,9 @@ def _instructions(
 def _protected_note(protected: tuple[str, ...], spec_directory: str) -> str:
     """Tells every agent (triage, spec, implementation, review) which paths are human-owned,
     so a spec says up front when the task needs a maintainer-approved change there."""
-    never = ", ".join(f"`{p}`" for p in BASELINE_PROTECTED)
-    approved = ", ".join(f"`{p}`" for p in (*protected, f"{spec_directory}/**"))
+    never = ", ".join(f"`{p}`" for p in NEVER_AGENT)
+    baseline = tuple(p for p in BASELINE_PROTECTED if p not in NEVER_AGENT)
+    approved = ", ".join(f"`{p}`" for p in (*baseline, *protected, f"{spec_directory}/**"))
     return (f"Protected paths. No agent change to {never}, or to the approved spec of the "
             "issue being implemented, is ever accepted: a task needing one is for a human. "
             f"Apart from the spec a spec agent writes, changes to {approved} are held back "

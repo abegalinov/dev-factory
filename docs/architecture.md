@@ -108,8 +108,8 @@ a reboot or a duplicate run is harmless: the next run looks again and carries on
 6. **`implement`:**
    - Claude implements against the approved spec in a fresh copy of the default branch, or of
      the existing code branch when reworking.
-   - Changes to `.github/**`, `.dev-factory/**` or the issue's own spec block the issue.
-     Changes to the repository's own protected paths and to other issues' specs are held
+   - Changes to `.dev-factory/**` or the issue's own spec block the issue. Changes to
+     `.github/**`, the repository's own protected paths and other issues' specs are held
      back and posted on the issue; a maintainer's `/apply-protected` pushes exactly that diff.
    - The orchestrator pushes `factory/impl/<n>` and opens the code PR. The issue moves to `verify`.
 7. **`verify`:**
@@ -158,7 +158,7 @@ replace all labels in one request.**
 | Agent or test exhausts the host | Per-container memory/CPU/pid caps with swap disabled and OOM priority, a `dev-factory.slice` budget, and heavy actions deferred while the host is busy (see [operations.md](operations.md#5-host-placement-and-resources)) |
 | Agent tampers with git (hooks, config) | The agent edits a copy without `.git`. Orchestrator git runs with hooks disabled and never force-pushes |
 | Repository-shipped Claude settings and hooks | `--setting-sources user`, `--strict-mcp-config`, `--permission-mode dontAsk` with an explicit tool allowlist |
-| Agent edits CI to exfiltrate secrets | Protected paths (`.github/**` by default) block the issue |
+| Agent edits CI to exfiltrate secrets | `.github/**` changes are held; nothing is pushed until a maintainer approves the exact diff |
 | Runaway loops or cost | Bounded attempts, check timeout, `max_turns`, `max_budget_usd`, one agent run at a time |
 | Production credentials in PR CI | Owner's responsibility: production secrets live in a protected environment with required reviewers. The factory never deploys |
 | Overlapping runs | One `flock` per account and kind of pass (`$XDG_STATE_HOME/dev-factory/steps.lock`, `agents.lock`; default `~/.local/state/…`), whatever config or `runtime_root` a run uses, plus systemd `OnUnitInactiveSec`; a lock per issue between the two kinds |

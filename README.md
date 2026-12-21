@@ -174,7 +174,7 @@ has a control in code:
 | Agent steals the GitHub token | It never gets it. The container sees only the task copy and its Claude token |
 | Agent leaks its Claude token | The token is scrubbed from every result before it reaches GitHub. A file containing it blocks the push |
 | Agent plants git hooks | It edits a copy without `.git`. Orchestrator git runs with hooks off and never force-pushes |
-| Agent edits CI or deployment | `.github/**` and `.dev-factory/**` block the issue; your own protected paths are pushed only after a maintainer approves the exact diff |
+| Agent edits CI or deployment | `.dev-factory/**` blocks the issue; `.github/**` and your own protected paths are pushed only after a maintainer approves the exact diff |
 | Repo-shipped Claude settings | Ignored: user settings only, strict MCP config, explicit tool allowlist |
 | A human acts during a long run | Issue and PR are re-read after the run. If anything changed, the work is discarded |
 | Overlapping runs | One lock per account, whatever config is used, plus a timer that never overlaps |
