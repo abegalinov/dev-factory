@@ -37,7 +37,7 @@ from dev_factory.observer import (
     verification_log_tag,
 )
 from dev_factory.prompts import implement_prompt, review_prompt, spec_prompt, triage_prompt
-from dev_factory.repo_config import BASELINE_PROTECTED
+from dev_factory.repo_config import NEVER_AGENT
 from dev_factory.state_machine import Stage, classify_labels
 from dev_factory.workspace import Task, Workspace, WorkspaceError, violations
 
@@ -506,14 +506,14 @@ class Executor:
             self.workspace.cleanup(task)
 
     def _never_agent_paths(self, number: int) -> tuple[str, ...]:
-        """Paths no agent change may touch, even with approval: CI, the factory's own
+        """Paths no agent change may touch, even with approval: the factory's own
         configuration, and the issue's own approved spec."""
-        return (*BASELINE_PROTECTED, spec_path(self.project.spec_directory, number))
+        return (*NEVER_AGENT, spec_path(self.project.spec_directory, number))
 
     def _approvable_paths(self) -> tuple[str, ...]:
         """Paths an agent change reaches only with a maintainer's approval of the exact diff:
-        the project's protected paths, and other issues' specs (records of earlier
-        decisions that a later issue may need to correct)."""
+        CI definitions, the project's protected paths, and other issues' specs (records of
+        earlier decisions that a later issue may need to correct)."""
         assert self.project.agent is not None
         return (*self.project.agent.protected_paths, f"{self.project.spec_directory}/**")
 

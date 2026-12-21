@@ -43,12 +43,12 @@ systemd timer → dev-factory poll  (one at a time, file lock)
 | Tools, credentials, budgets, Docker limits | host `factory.yaml` | Operator policy |
 | Base prompts (`prompts/*.md`) | factory | They carry the safety rules; repository text is added as clearly marked project data |
 
-Baseline protected paths, always enforced: `.github/**`, `.dev-factory/**`, and the spec of
-the issue being implemented. An agent change to them blocks the issue. Changes to
-`.dev-factory/` therefore reach the factory only through a human-merged PR.
+Never changed by an agent: `.dev-factory/**` and the spec of the issue being implemented.
+An agent change to them blocks the issue. Changes to `.dev-factory/` therefore reach the
+factory only through a human-merged PR.
 
-A repository's own `agent.protected_paths`, and other issues' specs, are held for approval
-instead: the factory pushes
+Held for approval: the baseline `.github/**`, a repository's own `agent.protected_paths`, and
+other issues' specs. The factory pushes
 the rest of the implementation and posts the protected diff on the issue. A maintainer's
 `/apply-protected` comment pushes exactly that diff (see the issue contract, `implement`).
 
