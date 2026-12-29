@@ -249,12 +249,26 @@ config/projects/<id>.yaml        📌 registers a repository: name, enabled, age
 ```
 
 - Human approval of spec, code and deployment is **not** configurable.
-- Never put tokens in YAML. `gh` and `claude` keep their own credentials.
-- The factory account re-runs failed GitHub Actions jobs once when they failed for a
-  temporary reason, so its token needs Actions write access (classic `repo` scope, or a
-  fine-grained token with Actions: read and write).
+- Never put tokens in YAML (see [Credentials](#-credentials)).
 - See [docs/repo-config.md](docs/repo-config.md) and the full example in
   [examples/dev-factory/](examples/dev-factory/).
+
+## 🔑 Credentials
+
+| What | Where it lives | How to set or replace it |
+|---|---|---|
+| Claude token for the agents | `claude.env_file` in `factory.yaml`: a mode-600 `KEY=VALUE` file with `CLAUDE_CODE_OAUTH_TOKEN=...`. Default `~/.config/dev-factory/agent.env`; with the systemd install, `/var/lib/dev-factory/.config/dev-factory/agent.env`, owned by `devfactory` | `claude setup-token`, then write the file (`install-factory.sh --agent-env FILE` copies it). It is read on every agent run, so no restart is needed |
+| GitHub identity of the factory | `gh`'s own login of the account running the factory (with systemd: `devfactory`, HOME `/var/lib/dev-factory`) | `sudo sh deploy/host/install-factory.sh ... --gh-user LOGIN` copies your own `gh` login for LOGIN to `devfactory`; or `gh auth login` as that account |
+
+- Only the variables in `claude.env_passthrough` reach the agent container, by name. The
+  factory's own `claude` login, if any, is not used by agents.
+- The factory account re-runs failed GitHub Actions jobs once when they failed for a
+  temporary reason, so its token needs Actions write access (classic `repo` scope, or a
+  fine-grained token with Actions: read and write), and `workflow` scope to push an approved
+  change under `.github/workflows/`.
+- `doctor` and `deploy/host/factory-status.sh` show which credentials are present, never
+  their values.
+- The deployer has its own tokens; see below.
 
 ## 📡 The deployer
 
